@@ -1,0 +1,141 @@
+#include "addon_core.h"
+
+#include <cstdio>
+#include <new>
+
+namespace gta6::addon {
+
+const char* const Instance::kId = "com.classicgta.gtavi-restoration";
+const char* const Instance::kName = "Restoration";
+const char* const Instance::kVersion = "0.1.0";
+
+Instance::~Instance() { TearDown(); }
+
+int32_t Instance::Info(KeroseneAddonInfoV1* out) const {
+    if (out == nullptr) return KEROSENE_BAD_ARG;
+
+    // Set size so a newer Kerosene can tell which fields we filled in.
+    out->size = sizeof(KeroseneAddonInfoV1);
+    out->abi_major = KEROSENE_ADDON_ABI_MAJOR;
+    out->abi_minor = KEROSENE_ADDON_ABI_MINOR;
+    out->flags = 0;
+
+    std::snprintf(out->id, sizeof out->id, "%s", kId);
+    std::snprintf(out->name, sizeof out->name, "%s", kName);
+    std::snprintf(out->version, sizeof out->version, "%s", kVersion);
+    return KEROSENE_OK;
+}
+
+int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services) {
+    api_ = kerosene::Api(api);
+    if (!api_.usable()) {
+        // Nothing can be reported through Kerosene here: the table is unusable.
+        // Kerosene itself logs "kerosene_addon_init returned N".
+        return KEROSENE_UNSUPPORTED_ABI;
+    }
+
+    TearDown();
+
+    restoration_ = new (restoration_storage_) features::Restoration(services);
+
+    page_ = kerosene::PageContext{};
+    page_.restoration = restoration_;
+
+    handles_ = kerosene::BuildRestorationPage(api_, &page_);
+    if (!handles_.ok()) {
+        api_.Log(KEROSENE_LOG_ERROR, "restoration: could not create its page, refusing to start");
+        TearDown();
+        return KEROSENE_ERROR;
+    }
+
+    if (api_.RegisterTick(&Instance::OnTick, this) == KEROSENE_OK) {
+        tick_registered_ = true;
+    } else {
+        api_.Log(KEROSENE_LOG_WARNING,
+                 "restoration: could not register its tick; readouts will freeze");
+    }
+
+    if (api_.has_events()) {
+        sub_spawned_ = api_.Subscribe(KEROSENE_EVENT_ENTITY_SPAWNED, &Instance::OnSpawned, this);
+        sub_teleported_ =
+            api_.Subscribe(KEROSENE_EVENT_TELEPORTED, &Instance::OnTeleported, this);
+        sub_effects_off_ = api_.Subscribe(KEROSENE_EVENT_EFFECTS_OFF, &Instance::OnEffectsOff, this);
+        if (subscription_count() != 3) {
+            api_.Log(KEROSENE_LOG_WARNING,
+                     "restoration: Kerosene refused an event subscription; some counters will stay "
+                     "at zero");
+        }
+    } else {
+        api_.Log(KEROSENE_LOG_WARNING,
+                 "restoration: this Kerosene has no addon events; spawn/teleport counters stay at "
+                 "zero");
+    }
+
+    char line[KEROSENE_MAX_DESCRIPTION];
+    std::snprintf(line, sizeof line, "restoration: started, 1 page, %d subscription(s), events %s",
+                  subscription_count(), api_.has_events() ? "on" : "off");
+    api_.Log(KEROSENE_LOG_INFO, line);
+
+    return KEROSENE_OK;
+}
+
+void Instance::Shutdown() {
+    if (api_.usable()) api_.Log(KEROSENE_LOG_INFO, "restoration: stopped");
+    TearDown();
+}
+
+int Instance::subscription_count() const {
+    int n = 0;
+    if (sub_spawned_ > 0) ++n;
+    if (sub_teleported_ > 0) ++n;
+    if (sub_effects_off_ > 0) ++n;
+    return n;
+}
+
+void Instance::TearDown() {
+    tick_registered_ = false;
+    sub_spawned_ = 0;
+    sub_teleported_ = 0;
+    sub_effects_off_ = 0;
+    handles_ = {};
+    page_ = {};
+
+    if (restoration_ != nullptr) {
+        restoration_->~Restoration();
+        restoration_ = nullptr;
+    }
+}
+
+// ---- Kerosene callbacks (UI fiber: return immediately) ---------------------
+
+void Instance::OnTick(void* user, double dt_seconds) {
+    if (auto* self = static_cast<Instance*>(user); self != nullptr && self->restoration_ != nullptr) {
+        self->restoration_->Tick(dt_seconds);
+    }
+}
+
+void Instance::OnSpawned(void* user, const KeroEventV1* event) {
+    auto* self = static_cast<Instance*>(user);
+    if (self == nullptr || self->restoration_ == nullptr || event == nullptr) return;
+    if (event->data == nullptr || event->data_size < sizeof(KeroEntitySpawnedV1)) return;
+
+    const auto* spawned = static_cast<const KeroEntitySpawnedV1*>(event->data);
+    self->restoration_->OnEntitySpawned(static_cast<int>(spawned->kind), spawned->model);
+}
+
+void Instance::OnTeleported(void* user, const KeroEventV1* event) {
+    auto* self = static_cast<Instance*>(user);
+    if (self == nullptr || self->restoration_ == nullptr || event == nullptr) return;
+    if (event->data == nullptr || event->data_size < sizeof(KeroTeleportedV1)) return;
+
+    const auto* tp = static_cast<const KeroTeleportedV1*>(event->data);
+    self->restoration_->OnTeleported(tp->x, tp->y, tp->z, tp->water != 0);
+}
+
+void Instance::OnEffectsOff(void* user, const KeroEventV1* /*event*/) {
+    if (auto* self = static_cast<Instance*>(user); self != nullptr && self->restoration_ != nullptr) {
+        self->restoration_->ApplyEffectsOff();
+    }
+}
+
+}  // namespace gta6::addon

@@ -1,0 +1,176 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// Garages, personal vehicle, mechanic, insurance — the ledger half of
+// Economy/PersonalVehicleGarageEngine.cs.
+//
+// C# tests answered: 139-156, 164-169 (the state machine and persistence parts).
+//
+// What is here is pure logic: records, slots, ownership, insurance maths,
+// purchase/claim transactions and a strict on-disk schema. What is NOT here is
+// the spawn and cleanup side, which needs verbs this game build does not have
+// confirmed (see game::NativeGaps) and is left behind ports::IVehicleService.
+//
+// Ledger invariants, all enforced on load:
+//   * at most one record is Out
+//   * no two records share (garage, slot)
+//   * a record in any state occupies its slot
+//   * an unparseable or mismatched ledger is never overwritten
+// ---------------------------------------------------------------------------
+
+#include <cstddef>
+#include <cstdint>
+
+#include "ports/services.h"
+
+namespace gta6::features {
+
+enum class VehicleState : int { Stored = 0, Out = 1, Destroyed = 2 };
+enum class Owner : int { Unknown = 0, Jason = 1, Lucia = 2, Shared = 4 };
+enum class Category : int { Standard = 0, Supercar = 1, Sports = 2, Motorcycle = 3, Classic = 4 };
+
+// Mirrors the C# GarageOpStatus numbering so the two suites can be read together.
+enum class OpStatus : int {
+    Succeeded = 0,
+    BlockedInOnline = 1,
+    LedgerCorrupt = 2,
+    UnknownVehicleModel = 3,
+    NoOwnedGarage = 4,
+    GarageFull = 5,
+    InsufficientFunds = 6,
+    PersistenceFailed = 7,
+    NoVehicleOut = 8,
+    AlreadyOut = 9,
+    PlayerInsideVehicle = 10,
+    NotNearGarage = 11,
+    SpawnFailed = 12,
+    VehicleNotDestroyed = 14,
+    NothingStored = 15,
+    UnknownLocation = 16,
+    NotInVehicle = 17,
+    AlreadyTracked = 18,
+    UnknownGarage = 19,
+};
+
+struct OpResult {
+    OpStatus status = OpStatus::Succeeded;
+    int amount_charged = 0;
+    char message[192] = {};
+
+    bool ok() const { return status == OpStatus::Succeeded; }
+};
+
+struct GarageDef {
+    char content_id[48] = {};
+    char name[48] = {};
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float radius = 40.0f;
+    int slots = 4;
+    bool owned = false;
+    int price = 0;
+};
+
+struct Listing {
+    char model_id[48] = {};
+    char name[64] = {};
+    int price = 0;
+    Category category = Category::Standard;
+};
+
+struct Record {
+    char garage_id[48] = {};
+    int slot = 0;
+    char model_id[48] = {};
+    VehicleState state = VehicleState::Stored;
+    Owner owner = Owner::Shared;
+    bool is_bike = false;
+};
+
+class GarageLedger {
+public:
+    static constexpr int kMinInsuranceFee = 500;
+    static constexpr int kMaxRecords = 64;
+    static constexpr int kMaxGarages = 8;
+    static constexpr int kMaxListings = 64;
+
+    explicit GarageLedger(ports::Services services) : services_(services) {}
+
+    // ---- registration ------------------------------------------------------
+    // Returns false (and registers nothing) on an invalid or duplicate id.
+    bool RegisterGarage(const char* content_id, const char* name, float x, float y, float z,
+                        float radius, int slots, int price);
+    bool RegisterVehicleModel(const char* model_id, const char* name, int price, Category category);
+    int GarageCount() const { return garage_count_; }
+    const GarageDef* GarageAt(int index) const;
+    const GarageDef* FindGarage(const char* content_id) const;
+
+    int ListingCount() const { return listing_count_; }
+    const Listing* ListingAt(int index) const;
+    const Listing* FindListing(const char* model_id) const;
+
+    // ---- ownership ---------------------------------------------------------
+    OpResult TryBuyGarage(const char* content_id);
+    bool IsGarageOwned(const char* content_id) const;
+
+    // ---- operations --------------------------------------------------------
+    OpResult TryBuyVehicle(const char* model_id);
+    OpResult TrySaveCurrentVehicleToGarage();
+    OpResult TryCallPersonalVehicle();
+    OpResult TryStoreActiveVehicle();
+    OpResult TryPayInsuranceClaim();
+
+    // Advances the personal-vehicle reconciliation. Idempotent.
+    void SlowTick(int game_time_ms);
+
+    // 10% of price, integer truncation, floored at $500. Negative price -> 500.
+    static int InsuranceFeeFor(int price);
+
+    // ---- state -------------------------------------------------------------
+    int RecordCount() const { return record_count_; }
+    const Record* RecordAt(int index) const;
+    int StoredCount(Owner viewer, bool share_across_characters) const;
+    int DestroyedCount() const;
+    int PendingClaimFee() const;
+    bool HasActiveOut() const { return active_out_handle_ != 0; }
+    int ActiveOutHandle() const { return active_out_handle_; }
+    bool LedgerCorrupt() const { return ledger_corrupt_; }
+    void SetViewer(Owner owner, bool share_across_characters);
+
+    // ---- persistence -------------------------------------------------------
+    static constexpr const char* kFileName = "garage.dat";
+    static constexpr const char* kSchema = "GARAGE_SCHEMA=2";
+
+    bool SaveState();
+    // Returns false when there is no file (a fresh start, which is fine) or when
+    // the file is unusable (which sets LedgerCorrupt and blocks all writes).
+    bool LoadState();
+    bool corrupt() const { return ledger_corrupt_; }
+
+    // In-memory only, for tests that want a clean slate.
+    void ClearRecords();
+
+private:
+    OpResult Fail(OpStatus status, const char* message);
+    Record* FindOutRecord();
+    Record* FindDestroyedForViewer();
+    bool IsAccessible(const Record& record) const;
+    int FindFreeSlot(const GarageDef& garage) const;
+    Record* AddRecord();
+    bool Serialize(char* out, std::size_t capacity, std::size_t* written) const;
+    bool Parse(const char* text, std::size_t bytes);
+
+    ports::Services services_{};
+    GarageDef garages_[kMaxGarages]{};
+    int garage_count_ = 0;
+    Listing listings_[kMaxListings]{};
+    int listing_count_ = 0;
+    Record records_[kMaxRecords]{};
+    int record_count_ = 0;
+
+    int active_out_handle_ = 0;
+    char active_out_model_[48] = {};
+    Owner viewer_ = Owner::Unknown;
+    bool share_across_characters_ = false;
+    bool ledger_corrupt_ = false;
+};
+
+}  // namespace gta6::features

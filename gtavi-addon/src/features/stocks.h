@@ -1,0 +1,78 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// Stock market on the Mod Wallet — mirrors the C# stocks module
+// (C# tests 42-46, 114).
+//
+// Pure arithmetic over a deterministic price walk, so a test can pin an exact
+// balance. No natives: the "market tick" is a button, not the game clock.
+// ---------------------------------------------------------------------------
+
+#include "ports/services.h"
+
+namespace gta6::features {
+
+enum class StockStatus : int {
+    Succeeded = 0,
+    UnknownTicker = 1,
+    InsufficientFunds = 2,
+    NotEnoughShares = 3,
+    BadQuantity = 4,
+    // The balance was sufficient but the wallet could not record the charge.
+    PersistenceFailed = 5,
+};
+
+struct StockResult {
+    StockStatus status = StockStatus::Succeeded;
+    int amount = 0;
+    char message[160] = {};
+    bool ok() const { return status == StockStatus::Succeeded; }
+};
+
+class Stocks {
+public:
+    static constexpr int kMaxTickers = 8;
+    static constexpr int kMaxSharesPerTicker = 9999;
+
+    explicit Stocks(ports::Services services) : services_(services) {}
+
+    // Symbol is uppercased and must be 1..15 chars.
+    bool RegisterTicker(const char* symbol, const char* name, int start_price);
+
+    int TickerCount() const { return ticker_count_; }
+    const char* SymbolAt(int index) const;
+    const char* NameAt(int index) const;
+    int PriceAt(int index) const;
+    int HoldingsAt(int index) const;
+    int FindTicker(const char* symbol) const;
+
+    StockResult Buy(const char* symbol, int quantity);
+    StockResult Sell(const char* symbol, int quantity);
+
+    // Moves every price. Deterministic from the seed, so tests are reproducible.
+    void AdvanceTick();
+    void Seed(unsigned int seed);
+
+    int PortfolioValue() const;
+    int TotalSpent() const { return total_spent_; }
+    int Realised() const { return realised_; }
+
+private:
+    struct Ticker {
+        char symbol[16] = {};
+        char name[32] = {};
+        int price = 0;
+        int holdings = 0;
+    };
+
+    int IndexOf(const char* symbol) const;
+    unsigned int NextRandom();
+
+    ports::Services services_{};
+    Ticker tickers_[kMaxTickers]{};
+    int ticker_count_ = 0;
+    unsigned int rng_ = 12345u;
+    int total_spent_ = 0;
+    int realised_ = 0;
+};
+
+}  // namespace gta6::features

@@ -1,0 +1,11 @@
+# Build output
+build/
+
+# Editor and OS noise
+.vs/
+*.user
+Thumbs.db
+desktop.ini
+
+# Mutation-probe leftovers, if a probe is interrupted mid-run
+*.probe-backup
