@@ -141,12 +141,31 @@ data-folder branches.
 model hashes.** GTA VI models are 64-bit keys, not the 32-bit hashes GTA V used,
 and the names differ.
 
-Until that data exists, the catalogue is seeded from Kerosene's own lists, which
-are already valid on this build:
+**Vehicle model keys are read from Kerosene's own list at init** (Phase C,
+2026-12-12). `mods\Kerosene\vehicles.txt` is found two levels up from the
+addon's data folder (`mods\Kerosene\addons\<id>\`), parsed once, and exposed to
+the garage and the game layer as `ports::IModelCatalog`:
 
-- `Larp\mods\Kerosene\vehicles.txt` — `category|model name` or `category|model name|0xKEY`
-- `weapons.txt`, `peds.txt`, `scenarios.txt`, `locations.txt`
+- Format: `category|model name` or `category|model name|0xKEY`, with an optional
+  fourth `name=...;presets=...` field describing a preset variant. Variants
+  repeat a model name with a different key; the parser keeps the first (plain)
+  row and drops the rest, because the ledger has nowhere to store a preset.
+- A missing third column means the key is computed: the low 64 bits of
+  `MurmurHash3_x64_128` (seed 0) of the lower-case name. That is the game's own
+  convention, taken from Kerosene's `util::modelKey`, whose published player
+  vector (`0x6B13B6B43F959856` for `player_story000_00`) is pinned in the tests.
+- No file: the catalogue stays empty, `DeliverySupported()` is false, the Call
+  Personal Vehicle row is badged NA, and the Buy Vehicle description says the
+  file was not found. Nothing silently falls back to a guessed key.
 
+The catalogue is seeded one model per category the ledger has a kind for (Super,
+Sports, Motorcycles & Bicycles, Coupes & Sedans), taking the first entry of that
+category in the file — reproducible, not a hand-kept list. **Prices are still
+placeholders**; pricing the real catalogue is the remaining data task. Without a
+table the four historical placeholder names are registered instead, so the
+ledger loop stays exercisable.
+
+`weapons.txt`, `peds.txt`, `scenarios.txt` and `locations.txt` are not read yet.
 Addon-supplied entries appear under the category `<addon name>: <category>` and
 are removed when the addon stops, so they can never shadow Kerosene's own.
 
@@ -353,27 +372,28 @@ This is a **user decision**, not an implementation detail.
 | Instant Car Theft | complete | 6 | wired to natives |
 | Classic Wanted + bribe | complete | 6 | wired; clears only |
 | Pocket Arsenal + Safe-Zone | complete | 9 | **blocked** (see below) |
-| Garage ledger + insurance | complete | 16 | logic live; delivery blocked |
+| Garage ledger + insurance | complete | 22 | logic live; delivery wired, first live spawn pending |
 | Blackjack | complete | 6 | ready (Mod Wallet wired) |
 | Stocks | complete | 4 | ready (Mod Wallet wired) |
 | Sandbox Cheats, Taxi, Dispatch, Turf, Properties | not started | — | — |
 
-92 tests, 1573 checks, 28 mutation probes all caught.
+106 tests, 1655 checks, 42 mutation probes all caught.
 
-### The second wave of gaps
+### The second wave of gaps — closed 2026-12-12
 
 The first audit covered what the three vertical-slice features needed. Building the
-garage exposed two more, both about **model identity**:
+garage exposed two more, both about **model identity**, and both are now closed by
+reading Kerosene's `vehicles.txt` (section 4):
 
-| Missing | Consequence |
+| Was missing | How it is closed |
 |---|---|
-| a model *name* to 64-bit key table | `SpawnPersonalVehicle` cannot request a model, so the mechanic cannot deliver. `SupportsSpawn()` returns false and the row says why. |
-| a model hash to name mapping | `IsVehicleAliveWithModel` can assert "alive" but not "still the same car". The handle-recycling hole C# test 169 covers stays open. |
+| a model *name* to 64-bit key table | `data::ModelCatalog` parses the file at init; `SpawnPersonalVehicle` computes or looks up the key and calls ViceHook's `spawnVehicle`, waiting for the model on Kerosene's worker fiber (the delivery is posted as a job). `SupportsSpawn()` is true; `GarageLedger::DeliverySupported()` additionally requires the table, so a delivery without data refuses instead of attempting a spawn it cannot build. |
+| a model hash to name mapping | `IsVehicleAliveWithModel` reads `GET_ENTITY_MODEL` as a **uint64** (the SDK header's `Hash` is 32-bit and would truncate), compares it to the token's key, and the garage rejects a spawn that returned another model. Save-current maps a key back to the catalogue's name and takes the bike flag from the table's category. |
 
-Kerosene already ships `mods\Keroseneehicles.txt` with `category|model|0xKEY`
-lines. Wiring that file into a lookup table closes both gaps without new natives,
-and it is the single highest-value next task: it unblocks delivery and restores the
-model-identity check in one change.
+The one part not verified: whether ViceHook's `spawnVehicle` succeeds on this
+build. Kerosene documents it failing on some 1.0.2.1 builds because of the TLS
+script-program lookup, and ships its own replacement. We call the SDK's path and
+log every refusal with its cause; the first live delivery decides.
 
 ### Deliberate deviations from C#
 
@@ -388,8 +408,10 @@ Recorded so they are choices, not drift:
    separate asset engine. The asset engine is Phase 3 work; this keeps slots and
    ownership consistent in one file.
 4. **Persistence keeps one `.bak`**, not three rotating backups.
-5. **Placeholder catalogue.** Three garages and four vehicle names are seeded so the
-   ledger loop is exercisable. None of them are Leonida data; the menu says so.
+5. **Catalogue: real models, placeholder prices.** One real model per ledger
+   category comes from `vehicles.txt`; the prices are still the invented ones and
+   the menu says so. Without a table the four older placeholder names are seeded
+   so the ledger loop stays exercisable.
 
 ### Probe lessons from this pass
 
@@ -406,3 +428,11 @@ Three probes initially missed, and each was a different kind of defect:
 The lesson worth keeping: when a probe misses, decide first whether the *test* is
 weak or the *guard* is redundant. Both happened here, and fixing the wrong one
 would have hidden the problem.
+
+**2026-12-12, Phase C: a mutation can be a no-op.** Two probes written as
+`if (false) X` replaced a statement that never executed, so the decision under
+test was untouched and both reported MISSED while the guards were fine. The
+working versions disable the decision itself — the `strcmp` that selects a
+catalogue entry, the `FindByKey` that maps a key to a name — and each now fails
+exactly one named test. The rule is in `cmake/mutation-probe.sh`: if a mutation
+does not change behaviour by inspection, it cannot prove anything by execution.

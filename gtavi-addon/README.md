@@ -18,18 +18,18 @@ reason rather than half-working, and both are recorded in the contract.
 
 | What | State |
 |---|---|
-| Builds to `GTAVI-Restoration.asi` | yes, 211 KB |
-| Headless test suite | 92 tests, 1573 checks |
-| Mutation probes proving the suite can fail | 28 of 28 caught |
+| Builds to `GTAVI-Restoration.asi` | yes |
+| Headless test suite | 106 tests, 1655 checks |
+| Mutation probes proving the suite can fail | 42 of 42 caught |
 | Kerosene page | 38 rows across 8 sections, 2 lists |
 | Car Theft | wired to real natives |
 | Wanted + Pay 'n' Spray | wired; decay clears only (no setter exists) |
 | Garages + insurance ledger | logic, persistence and reconciliation complete |
+| Personal-vehicle delivery | wired: model keys from Kerosene's `vehicles.txt`; the spawn itself awaits its first live run |
 | Blackjack | complete rules, 3:2 naturals, push and bust |
 | Stocks | buy/sell/tick, deterministic prices |
 | Arsenal bulk grant / equip-allow | **blocked: natives absent on 1.0.2.1** |
-| Personal-vehicle delivery | **blocked: no model name -> 64-bit key table** |
-| Game seams wired | 5 of 8 |
+| Game seams wired | 6 of 8 |
 
 ### What is blocked, and why
 
@@ -40,7 +40,7 @@ reason rather than half-working, and both are recorded in the contract.
 | bulk give-weapon-by-hash | absent | Pocket Arsenal cannot grant |
 | `IS_CUTSCENE_ACTIVE`, `IS_PAUSE_MENU_ACTIVE` | absent | those gates cannot run |
 | `NETWORK_IS_SESSION_STARTED` | absent | Online treated as offline (documented assumption) |
-| model name -> 64-bit key table | not bundled | vehicle delivery cannot request a model |
+| ViceHook `spawnVehicle` script-program lookup | Kerosene documents it failing on some 1.0.2.1 builds and ships its own replacement | a delivery may be refused; the log names the cause and the player is told the engine refused it |
 
 Every primitive the addon expects is enumerated in `game::NativeGaps`, counted in
 `ViceHook.log` as `N/11 native gaps`, and shown in the self-test row. Nothing
@@ -53,10 +53,11 @@ gtavi-addon/
 ├── src/
 │   ├── addon.cpp            the three Kerosene exports (thin shell)
 │   ├── addon_core.cpp       lifecycle: init, re-init, teardown
+│   ├── data/                model keys: MurmurHash3 + vehicles.txt parser
 │   ├── features/            pure behaviour — no Kerosene, no ViceHook
 │   ├── kerosene/            adapter over KeroseneApiV1 + the page layout
 │   ├── game/                the only place ViceHook is included
-│   └── ports/services.h     the seven game seams the behaviour talks to
+│   └── ports/services.h     the eight game seams the behaviour talks to
 ├── tests/                   fake Kerosene table + the behavioural suite
 ├── include/                 pinned copy of kerosene_addon.h
 ├── third_party/vicehook/    pinned ViceHook SDK (headers + .def)

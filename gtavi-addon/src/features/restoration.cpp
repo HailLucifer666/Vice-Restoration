@@ -26,10 +26,10 @@ Restoration::Restoration(ports::Services services)
       garage_(services),
       blackjack_(services),
       stocks_(services) {
-    SeedPlaceholderCatalogue();
+    SeedCatalogue();
 }
 
-void Restoration::SeedPlaceholderCatalogue() {
+void Restoration::SeedCatalogue() {
     // Garages: coordinates are placeholders on the Leonida map. Replace when the
     // real district geometry is authored; the ledger does not care about the
     // numbers, only that a store succeeds inside a radius.
@@ -40,14 +40,60 @@ void Restoration::SeedPlaceholderCatalogue() {
     garage_.RegisterGarage("garage.grassrivers", "Grassrivers Garage", 400.0f, 900.0f, 25.0f,
                            40.0f, 4, 34900);
 
-    // Vehicle catalogue: PLACEHOLDER names, deliberately few. GTA VI models are
-    // 64-bit keys with different names, so re-authoring this from data/leonida is
-    // the real task; these exist only so the buy/call/store/claim loop is
-    // exercisable now. Marked in the menu description too.
-    garage_.RegisterVehicleModel("sultan", "Sultan (placeholder)", 60000, Category::Sports);
-    garage_.RegisterVehicleModel("cheetah", "Cheetah (placeholder)", 650000, Category::Supercar);
-    garage_.RegisterVehicleModel("bati", "Bati (placeholder)", 25000, Category::Motorcycle);
-    garage_.RegisterVehicleModel("tailgater", "Tailgater (placeholder)", 40000, Category::Standard);
+    // Vehicle catalogue. With Kerosene's vehicles.txt loaded, one real model per
+    // game category the ledger has a kind for: the first entry of that category
+    // in the file, so the choice is reproducible rather than a hand-kept list.
+    // Prices are still placeholders — pricing the real catalogue is the data
+    // task (Phase D), and the menu description says so.
+    bool seeded_from_data = false;
+    const ports::IModelCatalog* catalog = services_.catalog;
+    if (catalog != nullptr && catalog->Ready()) {
+        struct Pick {
+            const char* category;
+            int price;
+            Category kind;
+        };
+        const Pick picks[] = {
+            {"Super", 650000, Category::Supercar},
+            {"Sports", 60000, Category::Sports},
+            {"Motorcycles & Bicycles", 25000, Category::Motorcycle},
+            {"Coupes & Sedans", 40000, Category::Standard},
+        };
+        for (const Pick& pick : picks) {
+            const ports::ModelEntry* chosen = nullptr;
+            for (int i = 0; i < catalog->Count(); ++i) {
+                const ports::ModelEntry* entry = catalog->At(i);
+                if (entry != nullptr && std::strcmp(entry->category, pick.category) == 0) {
+                    chosen = entry;
+                    break;
+                }
+            }
+            if (chosen == nullptr) continue;
+
+            // "emerus" -> "Emerus": the token is the real model name; only its
+            // first letter is capitalised for the row.
+            char display[64];
+            std::snprintf(display, sizeof display, "%s", chosen->name);
+            if (display[0] >= 'a' && display[0] <= 'z') {
+                display[0] = static_cast<char>(display[0] - 'a' + 'A');
+            }
+            if (garage_.RegisterVehicleModel(chosen->name, display, pick.price, pick.kind)) {
+                seeded_from_data = true;
+            }
+        }
+    }
+
+    if (!seeded_from_data) {
+        // No model table (the test rig, or a Kerosene install without
+        // vehicles.txt). These keep buy/call/store/claim exercisable; the names
+        // are not GTA VI models and the delivery gate refuses them by design.
+        garage_.RegisterVehicleModel("sultan", "Sultan (placeholder)", 60000, Category::Sports);
+        garage_.RegisterVehicleModel("cheetah", "Cheetah (placeholder)", 650000,
+                                     Category::Supercar);
+        garage_.RegisterVehicleModel("bati", "Bati (placeholder)", 25000, Category::Motorcycle);
+        garage_.RegisterVehicleModel("tailgater", "Tailgater (placeholder)", 40000,
+                                     Category::Standard);
+    }
 
     stocks_.Seed(20261211u);
     stocks_.RegisterTicker("LCN1", "Liberty City National", 120);

@@ -6,6 +6,12 @@
 # breaks one guard at a time, rebuilds, runs the tests, and checks that the test
 # which is supposed to catch it actually fails. Then it restores the file.
 #
+# A mutation must disable the DECISION, not a statement that always ran.
+# "if (false) break;" is a no-op — it removes something that never executed —
+# and two such probes reported false MISSEDs on 2026-12-12 while the guards
+# under test were fine. If a mutation does not change behaviour by inspection,
+# it cannot prove anything by execution.
+#
 # Run from Git Bash:   cd gtavi-addon && sh cmake/mutation-probe.sh
 # Exit 0 only when every probe was caught.
 # ---------------------------------------------------------------------------
@@ -195,8 +201,8 @@ probe "arsenal rows are never badged" \
 
 probe "the vehicle badge becomes unconditional" \
       src/kerosene/pages.cpp \
-      "        !context->restoration->services().vehicle->SupportsSpawn()) {" \
-      "        true) {" \
+      "    if (!context->restoration->garage().DeliverySupported()) {" \
+      "    if (true) {" \
       "Init_LeavesSupportedRowsUnbadged"
 
 probe "reads stop retrying the backup" \
@@ -204,6 +210,102 @@ probe "reads stop retrying the backup" \
       "    return ReadOneFile(backup, out, bytes, read);" \
       "    return false;" \
       "Persistence_ReadFallsBackToTheBackup"
+
+echo
+echo "== model catalogue probes =="
+# Fourteen probes, written and run 2026-12-12, each green before its change.
+# The first four attack the hash and the parser, the next three the loading and
+# the two delivery doors, and the rest the ledger's use of the table.
+
+probe "the model hash returns the other half" \
+      src/data/model_catalog.cpp \
+      "    h1 += h2;
+    return h1;" \
+      "    h1 += h2;
+    return h2;" \
+      "Catalog_ModelKeyMatchesThePublishedVectors"
+
+probe "the hash stops lower-casing" \
+      src/data/model_catalog.cpp \
+      "char LowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }" \
+      "char LowerAscii(char c) { return c; }" \
+      "Catalog_ModelKeyMatchesThePublishedVectors"
+
+probe "the third column stops overriding the key" \
+      src/data/model_catalog.cpp \
+      "        if (*key_text != '\0') {" \
+      "        if (false) {" \
+      "Catalog_ParsesPlainOverrideAndVariantRows"
+
+probe "variants are kept as duplicate models" \
+      src/data/model_catalog.cpp \
+      "        if (duplicate) {" \
+      "        if (false) {" \
+      "Catalog_ParsesPlainOverrideAndVariantRows"
+
+probe "Wiring stops loading the model table" \
+      src/wiring.cpp \
+      "    const int models = catalog_.LoadFile(path, &skipped);" \
+      "    const int models = 0;" \
+      "Wiring_LoadsTheKeroseneModelTable"
+
+probe "a missing table still installs the catalogue" \
+      src/wiring.cpp \
+      "    base.catalog = models > 0 ? &catalog_ : nullptr;" \
+      "    base.catalog = &catalog_;" \
+      "Wiring_NoModelTableLeavesTheCatalogueNull"
+
+probe "delivery forgets the model table" \
+      src/features/garage.cpp \
+      "    if (services_.catalog == nullptr || !services_.catalog->Ready()) {
+        return Fail(OpStatus::SpawnFailed,
+                    \"Delivery unavailable: Kerosene's vehicles.txt was not found \"" \
+      "    if (false) {
+        return Fail(OpStatus::SpawnFailed,
+                    \"Delivery unavailable: Kerosene's vehicles.txt was not found \"" \
+      "Garage_DeliveryRefusesWithoutTheModelTable"
+
+probe "the badge ignores the missing table" \
+      src/features/garage.cpp \
+      "    if (services_.catalog == nullptr || !services_.catalog->Ready()) return false;" \
+      "    ;" \
+      "Init_BadgesDeliveryWithoutData"
+
+probe "a build that cannot spawn still attempts delivery" \
+      src/features/garage.cpp \
+      "    if (!v->SupportsSpawn()) {" \
+      "    if (false) {" \
+      "Garage_CallRefusesWithAReasonWhenTheBuildCannotSpawn"
+
+probe "a different model is accepted as the delivery" \
+      src/features/garage.cpp \
+      "    if (!v->IsVehicleAliveWithModel(handle, chosen->model_id)) {" \
+      "    if (false) {" \
+      "Garage_DeliveryRejectsASpawnedVehicleOfAnotherModel"
+
+probe "a key is no longer mapped back to the model name" \
+      src/features/garage.cpp \
+      "            if (const ports::ModelEntry* entry = catalog->FindByKey(key)) {" \
+      "            if (const ports::ModelEntry* entry = static_cast<const ports::ModelEntry*>(nullptr)) {" \
+      "Garage_SaveMapsAKeyBackToTheCatalogueName"
+
+probe "the bike flag keeps the engine's guess" \
+      src/features/garage.cpp \
+      "            is_bike = std::strstr(entry->category, \"Motorcycle\") != nullptr;" \
+      "            is_bike = false;" \
+      "Garage_SaveTakesTheBikeFlagFromTheTableNotTheEngine"
+
+probe "the catalogue ignores the loaded table" \
+      src/features/restoration.cpp \
+      "                if (entry != nullptr && std::strcmp(entry->category, pick.category) == 0) {" \
+      "                if (false) {" \
+      "Catalogue_UsesRealModelsWhenTheTableLoads"
+
+probe "the call row runs on the menu fiber again" \
+      src/kerosene/pages.cpp \
+      "    if (c->api->PostJob(\"Delivering the personal vehicle\", &CallVehicleJob, user) != KEROSENE_OK) {" \
+      "    if (true) {" \
+      "Row_CallVehicleDeliversThroughAJob"
 
 echo
 echo "probes caught: $PASS, missed: $FAIL"

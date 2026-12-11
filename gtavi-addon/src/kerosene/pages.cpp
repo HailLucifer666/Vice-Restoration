@@ -169,12 +169,26 @@ void OnBuySelectedVehicle(void* user, int32_t index) {
     if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
 }
 
-void OnCallVehicle(void* user) {
+void CallVehicleJob(void* user) {
     PageContext* c = Ctx(user);
     features::Restoration* r = R(user);
     if (r == nullptr) return;
     const features::OpResult result = r->garage().TryCallPersonalVehicle();
     if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void OnCallVehicle(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    if (c == nullptr || c->api == nullptr) return;
+
+    // Delivery asks the engine to load a model and then waits for it, which is
+    // legal only on Kerosene's worker fiber. Doing it here would stall the menu
+    // for up to five seconds.
+    if (c->api->PostJob("Delivering the personal vehicle", &CallVehicleJob, user) != KEROSENE_OK) {
+        c->api->Notify("Delivery unavailable: Kerosene refused the worker job.");
+    }
 }
 
 void OnStoreVehicle(void* user) {
@@ -422,12 +436,14 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
         g_vehicle_options[g_vehicle_count++] = listing->name;
     }
     if (g_vehicle_count > 0) {
-        h.list_vehicle =
-            api.AddList(h.root, labels::kBuyVehicle,
-                        "Placeholder catalogue: real Leonida models are not authored yet. Bought cars "
-                        "go straight into a garage slot. Delivery (Call Personal Vehicle) is "
-                        "unavailable until the model-key table exists.",
-                        g_vehicle_options, g_vehicle_count, 0, &OnBuySelectedVehicle, context);
+        h.list_vehicle = api.AddList(
+            h.root, labels::kBuyVehicle,
+            context->restoration->garage().DeliverySupported()
+                ? "Real Leonida models from Kerosene's vehicles.txt. Prices are placeholders until "
+                  "the catalogue is priced. The mechanic delivers a bought car."
+                : "Placeholder catalogue: vehicles.txt was not found, so delivery is unavailable. "
+                  "Bought cars go into a garage slot only.",
+            g_vehicle_options, g_vehicle_count, 0, &OnBuySelectedVehicle, context);
     }
 
     h.action_call_vehicle = api.AddAction(h.root, labels::kCallVehicle,
@@ -495,8 +511,7 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
         api.SetBadge(h.toggle_arsenal, KEROSENE_BADGE_NA);
         api.SetBadge(h.action_grant_arsenal, KEROSENE_BADGE_NA);
     }
-    if (context->restoration->services().vehicle == nullptr ||
-        !context->restoration->services().vehicle->SupportsSpawn()) {
+    if (!context->restoration->garage().DeliverySupported()) {
         api.SetBadge(h.action_call_vehicle, KEROSENE_BADGE_NA);
     }
 

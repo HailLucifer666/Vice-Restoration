@@ -61,6 +61,7 @@ add_custom_target(vicehook_implib DEPENDS "${VICEHOOK_IMPLIB}")
 # ---------------------------------------------------------------------------
 add_library(restoration_core STATIC
     src/addon_core.cpp
+    src/data/model_catalog.cpp
     src/features/arsenal.cpp
     src/features/blackjack.cpp
     src/features/car_theft.cpp

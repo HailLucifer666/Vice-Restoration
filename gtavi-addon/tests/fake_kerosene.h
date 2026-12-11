@@ -70,6 +70,10 @@ public:
     bool unregistered = false;
     std::uint32_t state_flags = 0;
 
+    // Jobs run inline, so a test sees the outcome of a posted action at once.
+    int jobs = 0;
+    bool fail_post_job = false;
+
     // ---- helpers used by tests -------------------------------------------
     const ItemRecord* Find(const std::string& label) const;
     ItemRecord* FindMutable(const std::string& label);

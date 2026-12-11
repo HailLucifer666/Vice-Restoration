@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "addon_core.h"
+#include "data/model_catalog.h"
 #include "fake_kerosene.h"
 #include "fakes.h"
 #include "features/restoration.h"
@@ -134,6 +135,24 @@ struct Rig {
         node().SetMaster(true);
         node().SetSwitch(which, true);
     }
+};
+
+// A started instance whose model table never loaded, for the "no data" branches.
+struct NoDataRig {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    Economy economy;
+    gta6::addon::Instance instance;
+
+    NoDataRig() {
+        world.catalog.Clear();
+        world.services.economy = &economy;
+        world.services.capabilities.economy = true;
+        const int32_t status = instance.Init(&kerosene.api, world.services);
+        (void)status;
+    }
+
+    gta6::features::Restoration& node() { return *instance.restoration(); }
 };
 
 }  // namespace
@@ -725,6 +744,29 @@ TEST(Row_BribeActionAnnouncesTheOutcome) {
     CHECK_EQ(rig.world.player.wanted, 0);
 }
 
+TEST(Row_CallVehicleDeliversThroughAJob) {
+    // Delivery loads a model and waits for it, so the row must hand the work to
+    // Kerosene's worker instead of blocking the menu fiber. The fake runs the
+    // job inline and counts it, so this fails if the row ever calls the engine
+    // directly again.
+    NoDataRig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    const int before = rig.kerosene.jobs;
+
+    rig.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
+    CHECK_EQ(rig.kerosene.jobs, before + 1);
+
+    // And the outcome reached the player from inside the job: with no table the
+    // message names the data file, which is the cause the player can act on.
+    bool named_the_cause = false;
+    for (const std::string& message : rig.kerosene.notifications) {
+        if (message.find("vehicles.txt") != std::string::npos) named_the_cause = true;
+    }
+    CHECK(named_the_cause);
+}
+
 TEST(Row_TogglesDriveTheFeatures) {
     Rig rig;
     rig.kerosene.SetToggle("Restoration Enabled", true);
@@ -825,8 +867,9 @@ TEST(Garage_CallRefusesWithAReasonWhenTheBuildCannotSpawn) {
     const auto result = rig.node().garage().TryCallPersonalVehicle();
     CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
     CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
-    // The message must name the real cause, not "move to a road".
-    CHECK(std::strstr(result.message, "model-key") != nullptr);
+    // The message must name the real cause, not "move to a road". The table is
+    // present here (Rig loads one), so the missing half is the spawn verb.
+    CHECK(std::strstr(result.message, "cannot spawn vehicles") != nullptr);
 }
 
 TEST(Garage_CallSpawnFailureLeavesTheRecordStored) {
@@ -840,6 +883,78 @@ TEST(Garage_CallSpawnFailureLeavesTheRecordStored) {
     CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
     CHECK(!rig.node().garage().HasActiveOut());
     CHECK_EQ(rig.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+}
+
+TEST(Garage_DeliveryRefusesWithoutTheModelTable) {
+    // No key table: the failure is data, not the engine, and it must be said
+    // that way — and no spawn may be attempted.
+    NoDataRig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+
+    const auto result = rig.node().garage().TryCallPersonalVehicle();
+    CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
+    CHECK(std::strstr(result.message, "vehicles.txt") != nullptr);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
+}
+
+TEST(Garage_DeliveryRejectsASpawnedVehicleOfAnotherModel) {
+    // The engine can hand back a different model. Booking it as "your car is
+    // out" would lose the real one, so the delivery is cancelled and the entity
+    // cleaned up.
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    rig.world.vehicle.alive = false;  // different model than requested
+
+    const auto result = rig.node().garage().TryCallPersonalVehicle();
+    CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
+    CHECK(std::strstr(result.message, "different vehicle") != nullptr);
+    CHECK_EQ(rig.world.vehicle.delete_calls, 1);
+    CHECK(!rig.node().garage().HasActiveOut());
+    CHECK_EQ(rig.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+}
+
+TEST(Garage_SaveMapsAKeyBackToTheCatalogueName) {
+    // The engine reports a 0x key; the ledger stores the table's name, so the
+    // data file is readable and a later delivery hashes the same string.
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+
+    char key[32];
+    std::snprintf(key, sizeof key, "0x%016llX",
+                  static_cast<unsigned long long>(gta6::data::ModelKey("sultan")));
+    rig.world.vehicle.in_vehicle = true;
+    rig.world.vehicle.current_vehicle = 91;
+    rig.world.vehicle.current_model = key;
+
+    CHECK(rig.node().garage().TrySaveCurrentVehicleToGarage().ok());
+    const gta6::features::Record* record = rig.node().garage().RecordAt(0);
+    CHECK(record != nullptr);
+    if (record != nullptr) CHECK_STR(record->model_id, "sultan");
+}
+
+TEST(Garage_SaveTakesTheBikeFlagFromTheTableNotTheEngine) {
+    // The engine cannot answer "is this a bike"; the table can.
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+
+    char key[32];
+    std::snprintf(key, sizeof key, "0x%016llX",
+                  static_cast<unsigned long long>(gta6::data::ModelKey("bati")));
+    rig.world.vehicle.in_vehicle = true;
+    rig.world.vehicle.current_vehicle = 92;
+    rig.world.vehicle.current_model = key;
+    rig.world.vehicle.current_is_bike = false;  // the engine's guess is wrong here
+
+    CHECK(rig.node().garage().TrySaveCurrentVehicleToGarage().ok());
+    const gta6::features::Record* record = rig.node().garage().RecordAt(0);
+    CHECK(record != nullptr);
+    if (record != nullptr) CHECK(record->is_bike);
 }
 
 TEST(Garage_144_StoreRequiresProximityThenReleasesTheEntity) {
@@ -1229,6 +1344,183 @@ TEST(Wiring_CapabilitiesMatchPointersInBothConfigurations) {
     }
 }
 
+// ---- model catalogue (Phase C) ---------------------------------------------
+
+TEST(Catalog_ModelKeyMatchesThePublishedVectors) {
+    // Kerosene's own published vector (src/util.cpp): the player model's key.
+    // The "emerus" value was produced by an independent MurmurHash3
+    // implementation, so this pins the algorithm and not one implementation.
+    CHECK_EQ(gta6::data::ModelKey("player_story000_00"), 0x6B13B6B43F959856ULL);
+    CHECK_EQ(gta6::data::ModelKey("emerus"), 0x9132B1FA6B156C7CULL);
+    // The game hashes the lower-case name.
+    CHECK_EQ(gta6::data::ModelKey("EMERUS"), gta6::data::ModelKey("emerus"));
+    // An empty name must not collide with a real key.
+    CHECK_EQ(gta6::data::ModelKey(""), 0ULL);
+}
+
+TEST(Catalog_ParsesPlainOverrideAndVariantRows) {
+    gta6::data::ModelCatalog catalog;
+    int skipped = 0;
+    const int models = catalog.LoadText(
+        "# comment line\n"
+        "\n"
+        "Super|emerus\n"
+        "Sports|comet|0x0123456789ABCDEF\n"
+        "Sports|comet|0x0123456789ABCDEF|name=Comet (Wrapped);presets=0x1\n"
+        "Coupes & Sedans|  akane  \n"
+        "no separator here\n"
+        "Empty||0x1\n",
+        &skipped);
+
+    CHECK_EQ(models, 3);
+    CHECK_EQ(skipped, 3);  // one variant, one line without a name, one empty name
+    CHECK_EQ(catalog.Count(), 3);
+
+    const gta6::ports::ModelEntry* emerus = catalog.Find("EMERUS");
+    CHECK(emerus != nullptr);
+    if (emerus != nullptr) {
+        CHECK_STR(emerus->category, "Super");
+        CHECK_EQ(emerus->key, gta6::data::ModelKey("emerus"));
+    }
+
+    // The third column overrides the computed key, exactly as the file's own
+    // header documents.
+    const gta6::ports::ModelEntry* comet = catalog.Find("comet");
+    CHECK(comet != nullptr);
+    if (comet != nullptr) {
+        CHECK_EQ(comet->key, 0x0123456789ABCDEFULL);
+        CHECK_STR(comet->category, "Sports");
+    }
+    CHECK_EQ(catalog.FindByKey(0x0123456789ABCDEFULL), comet);
+
+    // Whitespace around the name is trimmed.
+    const gta6::ports::ModelEntry* akane = catalog.Find("akane");
+    CHECK(akane != nullptr);
+    if (akane != nullptr) CHECK_STR(akane->category, "Coupes & Sedans");
+}
+
+TEST(Catalog_MissingFileLeavesItUnready) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path missing = fs::temp_directory_path(ec) / "gtavi_no_such_catalog.txt";
+    CHECK(!ec);
+    if (ec) return;
+
+    gta6::data::ModelCatalog catalog;
+    CHECK_EQ(catalog.LoadFile(missing.string().c_str(), nullptr), 0);
+    CHECK(!catalog.Ready());
+    CHECK_EQ(catalog.Count(), 0);
+    CHECK(catalog.Find("emerus") == nullptr);
+    CHECK(catalog.FindByKey(0x9132B1FA6B156C7CULL) == nullptr);
+}
+
+TEST(Catalog_ParseModelIdAcceptsNamesAndKeys) {
+    std::uint64_t key = 0;
+    CHECK(gta6::data::ParseModelId("emerus", &key));
+    CHECK_EQ(key, gta6::data::ModelKey("emerus"));
+    CHECK(gta6::data::ParseModelId("0x0123456789ABCDEF", &key));
+    CHECK_EQ(key, 0x0123456789ABCDEFULL);
+    CHECK(!gta6::data::ParseModelId("", &key));
+    CHECK(!gta6::data::ParseModelId("0x", &key));
+    CHECK(!gta6::data::ParseModelId("0xGG", &key));
+}
+
+TEST(Wiring_LoadsTheKeroseneModelTable) {
+    // The real disk path: data folder mods\Kerosene\addons\<id>\, table at
+    // mods\Kerosene\vehicles.txt (two levels up).
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path(ec) / "gtavi_restoration_catalog_test";
+    fs::remove_all(root, ec);
+    ec.clear();
+    const fs::path addons = root / "addons" / "com.classicgta.gtavi-restoration";
+    fs::create_directories(addons, ec);
+    CHECK(!ec);
+    if (ec) return;
+    {
+        std::FILE* f = std::fopen((root / "vehicles.txt").string().c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f != nullptr) {
+            std::fputs("Super|emerus\nSports|banshee\n", f);
+            std::fclose(f);
+        }
+    }
+
+    fake::FakeKerosene kerosene;
+    kerosene.data_dir = addons.string() + "\\";
+    fake::World world;
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services services = wiring.Build(&kerosene.api, world.services);
+
+    CHECK(services.catalog != nullptr);
+    if (services.catalog != nullptr) {
+        CHECK(services.catalog->Ready());
+        CHECK_EQ(services.catalog->Count(), 2);
+        CHECK(services.catalog->Find("emerus") != nullptr);
+    }
+    // The wallet still installs: one branch failing must not take the other
+    // service down with it.
+    CHECK(services.persistence != nullptr);
+    CHECK(services.economy != nullptr);
+
+    bool logged = false;
+    for (const std::string& line : kerosene.logs) {
+        if (line.find("2 models") != std::string::npos) logged = true;
+    }
+    CHECK(logged);
+    fs::remove_all(root, ec);
+}
+
+TEST(Wiring_NoModelTableLeavesTheCatalogueNull) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path(ec) / "gtavi_restoration_catalog_missing_test";
+    fs::remove_all(root, ec);
+    ec.clear();
+    const fs::path addons = root / "addons" / "com.classicgta.gtavi-restoration";
+    fs::create_directories(addons, ec);
+    CHECK(!ec);
+    if (ec) return;
+
+    fake::FakeKerosene kerosene;
+    kerosene.data_dir = addons.string() + "\\";
+    fake::World world;
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services services = wiring.Build(&kerosene.api, world.services);
+
+    CHECK(services.catalog == nullptr);
+    CHECK(services.persistence != nullptr);
+    bool logged = false;
+    for (const std::string& line : kerosene.logs) {
+        if (line.find("no vehicle data") != std::string::npos) logged = true;
+    }
+    CHECK(logged);
+    fs::remove_all(root, ec);
+}
+
+TEST(Catalogue_UsesRealModelsWhenTheTableLoads) {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    world.catalog.Clear();
+    world.catalog.LoadText(
+        "Super|emerus\nSports|banshee\nMotorcycles & Bicycles|avarus\n"
+        "Coupes & Sedans|akane\n");
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    gta6::features::GarageLedger& garage = instance.restoration()->garage();
+    CHECK_EQ(garage.ListingCount(), 4);
+    const char* expected[] = {"emerus", "banshee", "avarus", "akane"};
+    for (int i = 0; i < 4 && i < garage.ListingCount(); ++i) {
+        const gta6::features::Listing* listing = garage.ListingAt(i);
+        CHECK(listing != nullptr);
+        if (listing != nullptr) CHECK_STR(listing->model_id, expected[i]);
+        if (listing != nullptr && listing->name[0] >= 'a' && listing->name[0] <= 'z') {
+            Fail(__FILE__, __LINE__, "listing name not capitalised", g_current_test);
+        }
+    }
+}
+
 // ---- wallet ----------------------------------------------------------------
 
 TEST(Wallet_RoundTripsBalanceSpentAndEarned) {
@@ -1338,15 +1630,42 @@ TEST(Init_LeavesSupportedRowsUnbadged) {
     if (call != nullptr) CHECK_EQ(call->badge, static_cast<int32_t>(KEROSENE_BADGE_NONE));
 }
 
+TEST(Init_BadgesDeliveryWithoutData) {
+    // The engine can spawn, but there is no key table, so the row is still
+    // not usable. Badging only on the engine half would leave a live-looking
+    // row that every press fails.
+    NoDataRig rig;
+    const fake::ItemRecord* call = rig.kerosene.Find(gta6::kerosene::labels::kCallVehicle);
+    CHECK(call != nullptr);
+    if (call != nullptr) CHECK_EQ(call->badge, static_cast<int32_t>(KEROSENE_BADGE_NA));
+}
+
 TEST(Init_BuyVehicleSaysDeliveryIsUnavailable) {
+    // No model table: the row still lists the placeholder catalogue so the
+    // ledger can be exercised, and the description states the real limitation.
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    world.catalog.Clear();
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    const fake::ItemRecord* item = kerosene.Find(gta6::kerosene::labels::kBuyVehicle);
+    CHECK(item != nullptr);
+    if (item != nullptr) {
+        CHECK(item->kind == fake::ItemKind::List);
+        CHECK(item->description.find("vehicles.txt was not found") != std::string::npos);
+    }
+}
+
+TEST(Init_BuyVehicleOffersRealModelsWhenTheTableLoads) {
+    // With the table, the description stops claiming the catalogue is a
+    // placeholder and says what is still provisional: the prices.
     Rig rig;
     const fake::ItemRecord* item = rig.kerosene.Find(gta6::kerosene::labels::kBuyVehicle);
     CHECK(item != nullptr);
     if (item != nullptr) {
-        // The row stays a live list so the ledger can be exercised; only the
-        // delivery half is declared unavailable.
-        CHECK(item->kind == fake::ItemKind::List);
-        CHECK(item->description.find("model-key table") != std::string::npos);
+        CHECK(item->description.find("Real Leonida models") != std::string::npos);
+        CHECK(item->description.find("Prices are placeholders") != std::string::npos);
     }
 }
 
