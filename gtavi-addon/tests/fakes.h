@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "data/model_catalog.h"
 #include "ports/services.h"
 
 namespace fake {
@@ -249,9 +250,21 @@ struct World {
     Weapon weapon;
     Notify notify;
     Persistence persistence;
+    // A real ModelCatalog (core, no natives) over a stand-in table. The names
+    // are ordered so first-of-category matches the ledger's historical
+    // catalogue, which keeps the existing tests reading the same model ids
+    // while the delivery path is live. Tests for "no data" empty it.
+    gta6::data::ModelCatalog catalog;
     gta6::ports::Services services;
 
     World() {
+        catalog.LoadText(
+            "# stand-in model table (tests)\n"
+            "Super|cheetah\n"
+            "Sports|sultan\n"
+            "Motorcycles & Bicycles|bati\n"
+            "Coupes & Sedans|tailgater\n");
+
         services.player = &player;
         services.vehicle = &vehicle;
         services.weapon = &weapon;
@@ -260,6 +273,7 @@ struct World {
         services.blip = nullptr;
         services.persistence = &persistence;
         services.notify = &notify;
+        services.catalog = &catalog;
         services.capabilities.player = true;
         services.capabilities.vehicle = true;
         services.capabilities.weapon = true;

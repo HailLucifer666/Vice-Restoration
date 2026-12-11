@@ -173,6 +173,29 @@ struct INotify {
     virtual void Log(const char* utf8) = 0;
 };
 
+// ---- IModelCatalog ---------------------------------------------------------
+// A model name to 64-bit game key table. Kerosene ships one as vehicles.txt;
+// the addon reads it so a name in the ledger can be turned into the key the
+// engine accepts, and a key read back off an entity can be turned into a name.
+//
+// Data, not a port: it is not counted in Capabilities. Without it the garage
+// refuses delivery with a reason instead of attempting a spawn it cannot build.
+struct ModelEntry {
+    char category[24] = {};
+    char name[48] = {};
+    std::uint64_t key = 0;
+};
+
+struct IModelCatalog {
+    virtual ~IModelCatalog() = default;
+    virtual bool Ready() const = 0;
+    virtual int Count() const = 0;
+    virtual const ModelEntry* At(int index) const = 0;
+    // Case-insensitive. Null when the name is not in the table.
+    virtual const ModelEntry* Find(const char* name) const = 0;
+    virtual const ModelEntry* FindByKey(std::uint64_t key) const = 0;
+};
+
 struct Services {
     IPlayerService* player = nullptr;
     IVehicleService* vehicle = nullptr;
@@ -182,6 +205,7 @@ struct Services {
     IBlipService* blip = nullptr;
     IPersistence* persistence = nullptr;
     INotify* notify = nullptr;
+    IModelCatalog* catalog = nullptr;
     Capabilities capabilities{};
 
     bool AnyWired() const { return capabilities.Wired() > 0; }

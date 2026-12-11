@@ -100,6 +100,14 @@ public:
         return raw_->get_state(ctx());
     }
 
+    // Runs fn on Kerosene's worker fiber, where the game may be waited on. A
+    // menu callback must return at once, so anything that loads a model belongs
+    // in a job.
+    int32_t PostJob(const char* label, KeroJobFn fn, void* user) const {
+        if (!usable() || !KEROSENE_API_HAS(raw_, post_job)) return KEROSENE_ERROR;
+        return raw_->post_job(ctx(), label, fn, user);
+    }
+
     // ---- data folder ------------------------------------------------------
     // Kerosene creates mods\Kerosene\addons\<id>\ for us and hands back the
     // path with a trailing backslash. Empty when the call is unavailable.

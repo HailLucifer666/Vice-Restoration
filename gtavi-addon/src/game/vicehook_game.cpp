@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "data/model_catalog.h"
+
 // The only file in the project that includes the ViceHook SDK.
 #include "main.h"
 #include "natives.h"
@@ -20,6 +22,29 @@ void LogOnce(const char* message) {
     static int budget = 24;
     if (budget-- <= 0) return;
     logLine(message);
+}
+
+// Raw 64-bit native ids. The SDK header types these with a 32-bit Hash (a GTA V
+// leftover); GTA VI model keys are 64-bit, and Kerosene invokes the same ids as
+// uint64 for exactly that reason (src/game.cpp, src/util.cpp). Reading them
+// through the typed wrappers would truncate every key.
+constexpr std::uint64_t kGetEntityModel = 0x6DEF2C9A2589560Cull;
+constexpr std::uint64_t kRequestModel = 0x9DB903CF05D701C5ull;
+constexpr std::uint64_t kHasModelLoaded = 0x622A2E49ED7C4747ull;
+constexpr std::uint64_t kSetModelNoLongerNeeded = 0xD742B065B5269106ull;
+constexpr std::uint64_t kSetEntityNoLongerNeeded = 0xE9D4698BB68E2D07ull;
+
+// Kerosene's game::loadModel sequence: request, poll, re-request. The engine
+// drops an unfulfilled request, so asking once and waiting is a coin flip on a
+// cold start. Only valid on a fiber where waiting is allowed (a Kerosene job).
+bool WaitForModel(std::uint64_t key) {
+    vh::invoke<void>(kRequestModel, key, FALSE);
+    for (int waited = 0; waited < 5000; waited += 50) {
+        if (vh::invoke<std::uint64_t>(kHasModelLoaded, key) != 0) return true;
+        WAIT(50);
+        vh::invoke<void>(kRequestModel, key, FALSE);
+    }
+    return vh::invoke<std::uint64_t>(kHasModelLoaded, key) != 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,21 +227,28 @@ struct VehicleImpl final : ports::IVehicleService {
     }
 
     // ---- garage / personal vehicle ---------------------------------------
-    // Both capabilities are false for the same missing piece: a table mapping a
-    // model name to GTA VI's 64-bit model key. Kerosene ships one (vehicles.txt),
-    // so wiring that file in is the next step, not a rewrite.
-    bool SupportsSpawn() override { return false; }
-    bool SupportsModelIdentity() override { return false; }
+    // Both capabilities are real now: the 64-bit model key comes from
+    // vehicles.txt (data::ModelKey), and the spawn verb is ViceHook's
+    // spawnVehicle, the SDK's own create path. Whether that path succeeds on
+    // this build is an in-game fact, not a compile-time one: Kerosene documents
+    // ViceHook's TLS script-program lookup failing on some 1.0.2.1 builds and
+    // ships a replacement. Every refusal here logs its cause instead of
+    // reporting a generic failure, and the garage reports it to the player.
+    bool SupportsSpawn() override { return true; }
+    bool SupportsModelIdentity() override { return true; }
 
     bool IsVehicleAliveWithModel(int vehicle_handle, const char* model_id) override {
         const Entity v = FromId(vehicle_handle);
         if (!v.valid() || !ENTITY::DOES_ENTITY_EXIST(v)) return false;
         if (model_id == nullptr || model_id[0] == '\0') return true;
-        // Alive is all we can honestly assert without the key table. This is the
-        // handle-recycling hole C# test 169 covers; it stays open until the table
-        // lands, and it is named in NativeGaps.
-        LogOnce("restoration: vehicle model identity unverified (no model-key table)");
-        return true;
+        std::uint64_t want = 0;
+        if (!data::ParseModelId(model_id, &want) || want == 0) return false;
+        // GET_ENTITY_MODEL returns the game's 64-bit key. The SDK header types it
+        // Hash (32-bit) and ENTITY::GET_ENTITY_MODEL would therefore truncate it
+        // — that truncation is the handle-recycling hole C# test 169 covers.
+        // Kerosene reads the same id as uint64 (src/game.cpp modelOf).
+        const std::uint64_t have = vh::invoke<std::uint64_t>(kGetEntityModel, v);
+        return have == want;
     }
 
     bool GetVehiclePosition(int vehicle_handle, float* x, float* y, float* z) override {
@@ -246,9 +278,46 @@ struct VehicleImpl final : ports::IVehicleService {
         return true;
     }
 
-    bool SpawnPersonalVehicle(const char*, float, float, float, int*) override {
-        LogOnce("restoration: SpawnPersonalVehicle unavailable (no model-key table on this build)");
-        return false;
+    bool SpawnPersonalVehicle(const char* model_id, float x, float y, float z,
+                              int* out_handle) override {
+        if (out_handle == nullptr) return false;
+        std::uint64_t key = 0;
+        if (!data::ParseModelId(model_id, &key) || key == 0) {
+            LogOnce("restoration: delivery refused: the ledger token is neither a model name nor a 0x key");
+            return false;
+        }
+
+        // This runs on Kerosene's worker fiber (the delivery is posted as a job),
+        // which is the only place waiting is allowed. Kerosene's own spawn button
+        // documents the same requirement.
+        if (!WaitForModel(key)) {
+            LogOnce("restoration: delivery refused: the model did not report loaded within 5 s");
+            return false;
+        }
+
+        const Entity ped = PlayerPed();
+        const float heading = ped.valid() ? ENTITY::GET_ENTITY_HEADING(ped) : 0.0f;
+        Vehicle vehicle{};
+        const Vector3 pos{x, y, z, 0.0f};
+        const BOOL made = spawnVehicle(key, pos, heading, &vehicle);
+        vh::invoke<void>(kSetModelNoLongerNeeded, key);
+        if (made == FALSE || !vehicle.valid()) {
+            LogOnce(
+                "restoration: delivery refused: ViceHook spawnVehicle returned FALSE (script-program "
+                "lookup; Kerosene documents the TLS-slot mismatch on 1.0.2.1)");
+            return false;
+        }
+
+        const int handle = ToId(vehicle);
+        if (handle <= 0) {
+            // The fixed handle table is full. The entity exists, so releasing it
+            // is the only clean end: a car nobody tracks would be left behind.
+            vh::invoke<void>(kSetEntityNoLongerNeeded, vehicle);
+            LogOnce("restoration: delivery made but the handle table is full; the car was released");
+            return false;
+        }
+        *out_handle = handle;
+        return true;
     }
 
     bool TryGetCurrentPlayerVehicleInfo(int* out_handle, char* model_out,
@@ -260,11 +329,13 @@ struct VehicleImpl final : ports::IVehicleService {
         if (!v.valid() || !ENTITY::DOES_ENTITY_EXIST(v)) return false;
 
         *out_handle = ToId(v);
-        // The build exposes a 32-bit model hash, not a name. Persisting the number
-        // keeps save/restore working and round-trippable; it is not a model name.
-        const Hash model = ENTITY::GET_ENTITY_MODEL(v);
-        std::snprintf(model_out, model_capacity, "%u", static_cast<unsigned>(model));
-        if (out_is_bike != nullptr) *out_is_bike = false;  // needs a vehicle table
+        // The game's 64-bit model key, in hex: the engine exposes a key, not a
+        // name. The garage maps it back to the catalogue's name when the table
+        // knows it, so the normal case still reads like data.
+        const std::uint64_t model = vh::invoke<std::uint64_t>(kGetEntityModel, v);
+        std::snprintf(model_out, model_capacity, "0x%016llX",
+                      static_cast<unsigned long long>(model));
+        if (out_is_bike != nullptr) *out_is_bike = false;  // the garage knows the category
         return true;
     }
 

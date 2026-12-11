@@ -14,12 +14,15 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
         // would be a capability that lies.
         persistence_.SetDataDir(nullptr);
         wallet_.SetPersistence(nullptr);
+        catalog_.Clear();
         base.persistence = nullptr;
         base.economy = nullptr;
+        base.catalog = nullptr;
         base.capabilities.persistence = false;
         base.capabilities.economy = false;
         k.Log(KEROSENE_LOG_WARNING,
-              "restoration: no data folder from Kerosene; wallet and saves are disabled");
+              "restoration: no data folder from Kerosene; wallet, saves and vehicle delivery are "
+              "disabled");
         return base;
     }
 
@@ -32,13 +35,34 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
     base.capabilities.persistence = true;
     base.capabilities.economy = true;
 
+    // Kerosene's model table lives beside its addons folder, two levels up from
+    // ours (mods\Kerosene\addons\<id>\ -> mods\Kerosene\). Its own header is the
+    // format spec: category|name[|0xKEY].
+    char path[400];
+    int skipped = 0;
+    std::snprintf(path, sizeof path, "%s..\\..\\vehicles.txt", dir);
+    const int models = catalog_.LoadFile(path, &skipped);
+    base.catalog = models > 0 ? &catalog_ : nullptr;
+
     // First live run has never happened: say where the wallet is and what it
     // found, so a failed save is diagnosable from the log rather than inferred.
-    char line[420];
+    char line[512];
     std::snprintf(line, sizeof line, "restoration: data folder %s; wallet %s", dir,
                   wallet_.corrupt() ? "CORRUPT (money features refuse)"
                                     : (loaded ? "loaded" : "fresh (no wallet.dat yet)"));
     k.Log(KEROSENE_LOG_INFO, line);
+
+    if (models > 0) {
+        std::snprintf(line, sizeof line,
+                      "restoration: vehicle data %s: %d models (%d variants skipped); delivery "
+                      "enabled",
+                      path, models, skipped);
+    } else {
+        std::snprintf(line, sizeof line,
+                      "restoration: no vehicle data at %s; delivery is disabled until it exists",
+                      path);
+    }
+    k.Log(models > 0 ? KEROSENE_LOG_INFO : KEROSENE_LOG_WARNING, line);
     return base;
 }
 

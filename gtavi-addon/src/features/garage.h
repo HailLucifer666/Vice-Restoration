@@ -107,6 +107,12 @@ public:
     const Listing* ListingAt(int index) const;
     const Listing* FindListing(const char* model_id) const;
 
+    // True when a delivery can be attempted at all: the model table loaded and
+    // the vehicle service can spawn. Both halves are required — a key without a
+    // spawn verb, or a spawn verb without a key, is the same dead end with a
+    // different excuse, so the menu asks one question instead of two.
+    bool DeliverySupported() const;
+
     // ---- ownership ---------------------------------------------------------
     OpResult TryBuyGarage(const char* content_id);
     bool IsGarageOwned(const char* content_id) const;

@@ -57,8 +57,14 @@ int32_t UnregisterAddon(void* ctx) {
     return KEROSENE_OK;
 }
 
-int32_t PostJob(void* ctx, const char* /*label*/, KeroJobFn /*fn*/, void* /*user*/) {
-    if (ctx == nullptr) return KEROSENE_BAD_ARG;
+int32_t PostJob(void* ctx, const char* /*label*/, KeroJobFn fn, void* user) {
+    FakeKerosene* fake = F(ctx);
+    if (fake == nullptr) return KEROSENE_BAD_ARG;
+    ++fake->jobs;
+    if (fake->fail_post_job) return KEROSENE_ERROR;
+    // Inline: Kerosene's real worker is asynchronous, and a test that had to
+    // pump a queue would be testing the fake's scheduling, not the addon.
+    if (fn != nullptr) fn(user);
     return KEROSENE_OK;
 }
 

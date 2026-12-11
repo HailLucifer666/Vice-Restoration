@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "data/model_catalog.h"
+
 namespace gta6::features {
 namespace {
 
@@ -25,6 +27,25 @@ bool EqualsIgnoreCase(const char* a, const char* b) {
         ++b;
     }
     return *a == '\0' && *b == '\0';
+}
+
+// A ledger token read off the current vehicle is a 0x key, because the engine
+// exposes a model key and not a name. Map it back to the catalogue's name when
+// the table knows it: the ledger then reads like data, and a later delivery
+// hashes the same string the save wrote. Unknown keys are kept as they are.
+void NormalizeModelToken(const ports::IModelCatalog* catalog, const char* in, char* out,
+                         std::size_t capacity) {
+    if (in != nullptr && in[0] == '0' && (in[1] == 'x' || in[1] == 'X') && catalog != nullptr &&
+        catalog->Ready()) {
+        std::uint64_t key = 0;
+        if (data::ParseModelId(in, &key)) {
+            if (const ports::ModelEntry* entry = catalog->FindByKey(key)) {
+                Copy(out, capacity, entry->name);
+                return;
+            }
+        }
+    }
+    Copy(out, capacity, in);
 }
 
 bool IsValidModelToken(const char* model) {
@@ -155,6 +176,12 @@ const Listing* GarageLedger::FindListing(const char* model_id) const {
         if (EqualsIgnoreCase(listings_[i].model_id, model_id)) return &listings_[i];
     }
     return nullptr;
+}
+
+bool GarageLedger::DeliverySupported() const {
+    if (services_.catalog == nullptr || !services_.catalog->Ready()) return false;
+    if (services_.vehicle == nullptr || !services_.vehicle->SupportsSpawn()) return false;
+    return true;
 }
 
 bool GarageLedger::IsGarageOwned(const char* content_id) const {
@@ -391,8 +418,23 @@ OpResult GarageLedger::TrySaveCurrentVehicleToGarage() {
     if (active_out_handle_ != 0 && handle == active_out_handle_) {
         return Fail(OpStatus::AlreadyTracked, "This vehicle is already registered in your garage.");
     }
+
+    // The engine reports a 0x key; store the name when the table knows it.
+    char normalized[48];
+    NormalizeModelToken(services_.catalog, model, normalized, sizeof normalized);
+    Copy(model, sizeof model, normalized);
+
     if (!IsValidModelToken(model)) {
         return Fail(OpStatus::UnknownVehicleModel, "Could not identify this vehicle model.");
+    }
+
+    // Replace the engine's is_bike hint with the table's category when known:
+    // the engine cannot answer it (no vehicle table on its side) and a bike
+    // stored as a car breaks the slot/insurance split later.
+    if (services_.catalog != nullptr && services_.catalog->Ready()) {
+        if (const ports::ModelEntry* entry = services_.catalog->Find(model)) {
+            is_bike = std::strstr(entry->category, "Motorcycle") != nullptr;
+        }
     }
 
     const GarageDef* target = nullptr;
@@ -457,13 +499,17 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
     ports::IVehicleService* v = services_.vehicle;
     if (v == nullptr) return Fail(OpStatus::SpawnFailed, "Vehicle service unavailable.");
 
-    // No name -> 64-bit model key table on this build, so a delivery cannot be
-    // requested at all. Refusing with the reason beats "try again nearby", which
-    // would send the player looking for a road that is not the problem.
+    // Two doors, told apart so the refusal names the real problem: missing data
+    // (no key table) versus a missing spawn verb (engine). One message for both
+    // would send the player to fix the wrong thing.
+    if (services_.catalog == nullptr || !services_.catalog->Ready()) {
+        return Fail(OpStatus::SpawnFailed,
+                    "Delivery unavailable: Kerosene's vehicles.txt was not found "
+                    "(see ViceHook.log).");
+    }
     if (!v->SupportsSpawn()) {
         return Fail(OpStatus::SpawnFailed,
-                    "Delivery unavailable: this game build has no model-key table "
-                    "(see ViceHook.log).");
+                    "Delivery unavailable: this game build cannot spawn vehicles.");
     }
 
     float x = 0, y = 0, z = 0;
@@ -473,7 +519,16 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
 
     int handle = 0;
     if (!v->SpawnPersonalVehicle(chosen->model_id, x, y, z, &handle) || handle <= 0) {
-        return Fail(OpStatus::SpawnFailed, "Delivery failed here; try again nearby.");
+        return Fail(OpStatus::SpawnFailed, "The engine refused the spawn; see ViceHook.log.");
+    }
+
+    // The engine can return a different model than the one requested (a fallback
+    // or a recycled handle). Accepting it would book the wrong car as "out" and
+    // leave the real one unreachable, so the delivery is cancelled instead.
+    if (!v->IsVehicleAliveWithModel(handle, chosen->model_id)) {
+        v->DeleteEntity(handle);
+        return Fail(OpStatus::SpawnFailed,
+                    "The engine returned a different vehicle; delivery cancelled.");
     }
 
     chosen->state = VehicleState::Out;

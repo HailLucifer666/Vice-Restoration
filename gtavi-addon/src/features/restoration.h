@@ -98,11 +98,13 @@ public:
 private:
     void SetError(const char* message);
 
-    // Registers garages, a placeholder vehicle catalogue and three tickers.
-    // The vehicle names are NOT Leonida data: they are placeholders so the ledger
-    // mechanics can be exercised in game before data/leonida is authored. See
-    // docs/GTAVI_PORT_CONTRACT.md section 4.
-    void SeedPlaceholderCatalogue();
+    // Registers garages, the vehicle catalogue and three tickers. The catalogue
+    // is built from Kerosene's vehicles.txt when the model table loaded, so the
+    // names are real Leonida models and the keys are the game's; with no table
+    // the four placeholders keep the ledger mechanics exercisable and the menu
+    // says delivery is unavailable. Prices are placeholders in both cases
+    // (docs/GTAVI_PORT_CONTRACT.md section 4).
+    void SeedCatalogue();
 
     ports::Services services_{};
     State state_{};

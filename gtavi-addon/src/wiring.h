@@ -12,6 +12,7 @@
 // Kerosene only; the game adapters arrive in `base`.
 // ---------------------------------------------------------------------------
 
+#include "data/model_catalog.h"
 #include "features/wallet.h"
 #include "kerosene/api.h"
 #include "kerosene/persistence.h"
@@ -26,22 +27,27 @@ public:
     Wiring& operator=(const Wiring&) = delete;
 
     // Asks Kerosene for the data folder, points a FilePersistence at it, loads
-    // the wallet, then replaces base.persistence and base.economy with the real
-    // ones and sets both capability flags from what actually happened.
+    // the wallet and the vehicle model table, then replaces base.persistence,
+    // base.economy and base.catalog with the real ones and sets both capability
+    // flags from what actually happened.
     //
-    // When Kerosene refuses a folder, both pointers stay null and both flags
-    // false: the money features then say "No wallet available" instead of
-    // silently failing every transaction.
+    // When Kerosene refuses a folder, all of them stay null and both flags
+    // false: the money features then say "No wallet available" and the garage
+    // says the vehicle data is missing, instead of silently failing every
+    // transaction and every delivery.
     ports::Services Build(const KeroseneApiV1* api, ports::Services base);
 
     kerosene::FilePersistence& persistence() { return persistence_; }
     const kerosene::FilePersistence& persistence() const { return persistence_; }
     features::Wallet& wallet() { return wallet_; }
     const features::Wallet& wallet() const { return wallet_; }
+    data::ModelCatalog& catalog() { return catalog_; }
+    const data::ModelCatalog& catalog() const { return catalog_; }
 
 private:
     kerosene::FilePersistence persistence_;
     features::Wallet wallet_;
+    data::ModelCatalog catalog_;
 };
 
 }  // namespace gta6::addon
