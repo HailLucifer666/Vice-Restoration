@@ -1,0 +1,1507 @@
+// ---------------------------------------------------------------------------
+// Headless behavioural tests for the Restoration addon.
+//
+// Zero dependencies, same shape as the C# suite's Program.cs: a plain list of
+// named tests, exit 0 when all pass. No game, no Kerosene, no ViceHook.
+//
+// Test names carry the C# test ids they answer, so the contract is greppable.
+//
+// Run:  cmake\test.bat
+// ---------------------------------------------------------------------------
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "addon_core.h"
+#include "fake_kerosene.h"
+#include "fakes.h"
+#include "features/restoration.h"
+#include "features/wallet.h"
+#include "kerosene/pages.h"
+#include "kerosene/persistence.h"
+#include "wiring.h"
+
+// ---- tiny test framework ---------------------------------------------------
+
+namespace {
+
+int g_checks = 0;
+std::vector<std::string> g_failures;
+const char* g_current_test = "?";
+
+struct TestCase {
+    const char* name;
+    void (*fn)();
+};
+
+std::vector<TestCase>& Registry() {
+    static std::vector<TestCase> registry;
+    return registry;
+}
+
+struct Registrar {
+    Registrar(const char* name, void (*fn)()) { Registry().push_back({name, fn}); }
+};
+
+void Fail(const char* file, int line, const char* expr, const char* what) {
+    char buffer[1024];
+    std::snprintf(buffer, sizeof buffer, "  %s:%d: %s  [%s]", file, line, expr, what);
+    g_failures.emplace_back(buffer);
+}
+
+std::string AsText(const char* text) { return text != nullptr ? std::string(text) : std::string(); }
+
+// An economy fake lives here: only the wanted bribe needs it so far.
+struct Economy final : gta6::ports::IEconomyService {
+    int cash = 0;
+    int spend_calls = 0;
+    int credit_calls = 0;
+    bool fail_spend = false;
+
+    int Cash() override { return cash; }
+    bool TrySpend(int amount, const char*) override {
+        ++spend_calls;
+        if (fail_spend || amount < 0 || cash < amount) return false;
+        cash -= amount;
+        return true;
+    }
+    void Credit(int amount, const char*) override {
+        ++credit_calls;
+        cash += amount;
+    }
+};
+
+}  // namespace
+
+#define CHECK(expr)                                                  \
+    do {                                                             \
+        ++g_checks;                                                  \
+        if (!(expr)) Fail(__FILE__, __LINE__, #expr, g_current_test); \
+    } while (0)
+
+#define CHECK_EQ(actual, expected)                                                       \
+    do {                                                                                 \
+        ++g_checks;                                                                       \
+        const auto check_a = (actual);                                                    \
+        const auto check_b = (expected);                                                  \
+        if (!(check_a == check_b)) Fail(__FILE__, __LINE__, #actual " == " #expected, g_current_test); \
+    } while (0)
+
+#define CHECK_STR(actual, expected)                                              \
+    do {                                                                         \
+        ++g_checks;                                                               \
+        const std::string check_a = (actual);                                     \
+        const std::string check_b = (expected);                                   \
+        if (check_a != check_b) {                                                 \
+            char buffer[512];                                                      \
+            std::snprintf(buffer, sizeof buffer, "  got \"%s\", wanted \"%s\"",   \
+                          check_a.c_str(), check_b.c_str());                      \
+            Fail(__FILE__, __LINE__, "string mismatch", g_current_test);           \
+            g_failures.emplace_back(buffer);                                      \
+        }                                                                         \
+    } while (0)
+
+#define TEST(name)                                  \
+    static void name();                             \
+    static Registrar registrar_##name(#name, &name); \
+    static void name()
+
+// ---- helpers ---------------------------------------------------------------
+
+namespace {
+
+// A started instance backed by a fully wired fake world.
+struct Rig {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    Economy economy;
+    gta6::addon::Instance instance;
+
+    Rig() {
+        world.services.economy = &economy;
+        world.services.capabilities.economy = true;
+        const int32_t status = instance.Init(&kerosene.api, world.services);
+        (void)status;
+    }
+
+    gta6::features::Restoration& node() { return *instance.restoration(); }
+
+    // Master on plus one feature switch, the way a player would do it.
+    void enable(gta6::features::Switch which) {
+        node().SetMaster(true);
+        node().SetSwitch(which, true);
+    }
+};
+
+}  // namespace
+
+// ---- identity --------------------------------------------------------------
+
+TEST(Info_FillsRequiredFields) {
+    gta6::addon::Instance instance;
+    KeroseneAddonInfoV1 info{};
+    CHECK_EQ(instance.Info(&info), static_cast<int32_t>(KEROSENE_OK));
+    CHECK_EQ(info.abi_major, static_cast<uint32_t>(KEROSENE_ADDON_ABI_MAJOR));
+    CHECK_STR(info.name, "Restoration");
+    CHECK_STR(info.id, gta6::addon::Instance::kId);
+}
+
+TEST(Info_RejectsNullOut) {
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Info(nullptr), static_cast<int32_t>(KEROSENE_BAD_ARG));
+}
+
+TEST(Info_IdIsValidAndStable) {
+    gta6::addon::Instance instance;
+    KeroseneAddonInfoV1 info{};
+    instance.Info(&info);
+    CHECK(std::strlen(info.id) > 0);
+    for (const char* p = info.id; *p != '\0'; ++p) {
+        const bool ok = (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                        (*p >= '0' && *p <= '9') || *p == '.' || *p == '_' || *p == '-';
+        CHECK(ok);
+    }
+    CHECK_STR(info.id, "com.classicgta.gtavi-restoration");
+}
+
+// ---- start-up --------------------------------------------------------------
+
+TEST(Init_RefusesNullOrWrongAbi) {
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(nullptr, fake::World{}.services),
+             static_cast<int32_t>(KEROSENE_UNSUPPORTED_ABI));
+
+    fake::FakeKerosene fake;
+    fake.api.abi_major = KEROSENE_ADDON_ABI_MAJOR + 1;
+    CHECK_EQ(instance.Init(&fake.api, fake::World{}.services),
+             static_cast<int32_t>(KEROSENE_UNSUPPORTED_ABI));
+    CHECK(!instance.started());
+}
+
+TEST(Init_CreatesOnePageWithTheDocumentedRows) {
+    Rig rig;
+    CHECK_EQ(rig.kerosene.menus.size(), static_cast<size_t>(1));
+    if (!rig.kerosene.menus.empty()) CHECK_STR(rig.kerosene.menus[0].title, "Restoration");
+
+    const std::vector<std::string> expected = {
+        "About", "Status",
+        "Switches", "Restoration Enabled", "Instant Car Theft",
+        "Classic Wanted + Pay 'n' Spray", "Pocket Arsenal + Safe-Zone",
+        "Actions", "Grant Pocket Arsenal", "Pay 'n' Spray Bribe ($500)",
+        "Garages", "Garage Status",
+        "Buy Port Gellhorn Garage ($30,000)",
+        "Buy Leonida Keys Safehouse ($150,000)",
+        "Buy Grassrivers Garage ($34,900)",
+        "Buy Vehicle", "Call Personal Vehicle", "Store Personal Vehicle",
+        "Save Current Vehicle", "Pay Insurance Claim",
+        "Blackjack", "Hand", "Deal $100 Hand", "Deal $500 Hand",
+        "Hit", "Stand", "Double Down",
+        "Stocks", "Market", "Buy 10 Shares Of", "Sell 10 Shares Of First",
+        "Advance Market Tick",
+        "Mod Wallet", "Balance", "Add $100,000 To Wallet", "Add $1,000,000 To Wallet",
+        "Diagnostics", "Self-test",
+    };
+    CHECK(rig.kerosene.ItemLabelsInOrder() == expected);
+    CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::Info), 5);
+    CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::Toggle), 4);
+    CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::List), 2);
+}
+
+TEST(Init_RegistersTickAndThreeEvents) {
+    Rig rig;
+    CHECK_EQ(rig.instance.tick_registered(), 1);
+    CHECK_EQ(rig.instance.subscription_count(), 3);
+}
+
+TEST(Init_RefusesWhenPageCannotBeCreated) {
+    fake::FakeKerosene fake;
+    fake.fail_menu_create = true;
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&fake.api, fake::World{}.services),
+             static_cast<int32_t>(KEROSENE_ERROR));
+    CHECK(!instance.started());
+}
+
+TEST(Shutdown_ThenInitAgainIsClean) {
+    Rig rig;
+    rig.instance.Shutdown();
+    CHECK(!rig.instance.started());
+    fake::FakeKerosene second;
+    CHECK_EQ(rig.instance.Init(&second.api, rig.world.services), static_cast<int32_t>(KEROSENE_OK));
+    CHECK(rig.instance.started());
+}
+
+// ---- switches and gating ---------------------------------------------------
+
+TEST(MasterOnAlone_EnablesNoEffect) {
+    Rig rig;
+    rig.node().SetMaster(true);
+    CHECK(rig.node().state().master);
+    CHECK_EQ(rig.node().state().EffectsOnCount(), 0);
+}
+
+TEST(MasterOff_ClearsEverySwitchAndStopsModules) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.node().SetSwitch(gta6::features::Switch::Wanted, true);
+    CHECK_EQ(rig.node().state().EffectsOnCount(), 2);
+
+    rig.node().SetMaster(false);
+    CHECK_EQ(rig.node().state().EffectsOnCount(), 0);
+    // EffectsOnCount() short-circuits on master, so it cannot prove the switch
+    // array was actually cleared. Assert the raw flags: a stale switch would
+    // silently re-arm the moment master came back on.
+    for (int i = 0; i < static_cast<int>(gta6::features::Switch::_Count); ++i) {
+        CHECK(!rig.node().state().switches[i]);
+    }
+    CHECK(!rig.node().car_theft().instant_unlock());
+    CHECK(!rig.node().wanted().classic_cooldown_enabled());
+}
+
+TEST(MasterOff_TicksPerformNoNativeWork) {
+    Rig rig;
+    rig.world.vehicle.target = 55;
+    rig.node().SetMaster(false);
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.world.vehicle.target_calls, 0);
+}
+
+TEST(BlockReason_OnlineFailsClosed) {
+    Rig rig;
+    rig.node().SetMaster(true);
+    rig.world.player.online = true;
+    CHECK_STR(AsText(rig.node().BlockReason()), "Online session: disabled by design");
+}
+
+TEST(BlockReason_MasterOffIsTheFirstReason) {
+    Rig rig;
+    CHECK_STR(AsText(rig.node().BlockReason()), "master switch is off");
+}
+
+TEST(BlockReason_ReportsPauseCutsceneAndLoading) {
+    Rig rig;
+    rig.node().SetMaster(true);
+    rig.world.player.paused = true;
+    CHECK_STR(AsText(rig.node().BlockReason()), "game paused");
+    rig.world.player.paused = false;
+    rig.world.player.cutscene = true;
+    CHECK_STR(AsText(rig.node().BlockReason()), "cutscene");
+    rig.world.player.cutscene = false;
+    rig.world.player.loading = true;
+    CHECK_STR(AsText(rig.node().BlockReason()), "loading");
+    rig.world.player.loading = false;
+    CHECK(rig.node().BlockReason() == nullptr);
+}
+
+// ---- A. car theft  (C# 117, 118, 119, 136) ---------------------------------
+
+TEST(Theft_117_UnlocksDisablesAlarmPacifies_ThenLatchesPerHandle) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.world.vehicle.target = 5;
+    rig.world.vehicle.locked = true;
+
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 1);
+    CHECK_EQ(rig.world.vehicle.alarm_calls, 1);
+    CHECK_EQ(rig.world.vehicle.pacify_calls, 1);
+    CHECK_EQ(rig.world.vehicle.last_pacified, 5);
+    CHECK_EQ(rig.node().car_theft().unlocked_count(), 1);
+
+    // Re-locking the same car must NOT produce a second unlock.
+    rig.world.vehicle.locked = true;
+    rig.node().SlowTick(1250);
+    rig.node().SlowTick(1500);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 1);
+    CHECK_EQ(rig.node().car_theft().unlocked_count(), 1);
+}
+
+TEST(Theft_118_OnlineSession_PerformsZeroAdapterCalls) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.world.vehicle.target = 5;
+    rig.world.player.online = true;
+
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.world.vehicle.target_calls, 0);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 0);
+}
+
+TEST(Theft_119_CutsceneOrPause_PerformsZeroAdapterCalls) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.world.vehicle.target = 5;
+
+    rig.world.player.cutscene = true;
+    rig.node().SlowTick(1000);
+    rig.world.player.cutscene = false;
+    rig.world.player.paused = true;
+    rig.node().SlowTick(1250);
+
+    CHECK_EQ(rig.world.vehicle.target_calls, 0);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 0);
+}
+
+TEST(Theft_OwnVehicleIsNeverATheftTarget) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.world.vehicle.target = 7;
+    rig.world.vehicle.player_vehicle = 7;
+
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 0);
+}
+
+TEST(Theft_FailedUnlock_RetriesTheSameHandle) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.world.vehicle.target = 9;
+    rig.world.vehicle.locked = true;
+    rig.world.vehicle.unlock_result = 0;  // refuse
+
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 1);
+    CHECK_EQ(rig.node().car_theft().unlocked_count(), 0);
+
+    // The latch must not advance on failure, so the next tick tries again.
+    rig.node().SlowTick(1250);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 2);
+}
+
+TEST(Theft_UnlockedVehicleIsNotUnlockedAgain) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.world.vehicle.target = 3;
+    rig.world.vehicle.locked = false;
+
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.world.vehicle.unlock_calls, 0);
+}
+
+// ---- B. wanted  (C# 120, 121, 122, 123, 124) ------------------------------
+
+TEST(Wanted_120_CooldownClearsStarsAndHeat_AndSpottedResetsTimer) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Wanted);
+    rig.world.player.wanted = 3;
+
+    rig.node().SlowTick(1000);   // anchor
+    rig.node().SlowTick(11000);  // 10 s hidden
+    CHECK_EQ(rig.world.player.set_wanted_calls, 0);
+    CHECK_EQ(rig.node().wanted().accumulated_hidden_ms(), 10000);
+
+    rig.world.player.police_spotting = true;
+    rig.node().SlowTick(12000);
+    rig.world.player.police_spotting = false;
+    CHECK_EQ(rig.node().wanted().accumulated_hidden_ms(), 0);
+
+    rig.node().SlowTick(13000);  // re-anchor
+    rig.node().SlowTick(33000);  // full 20 s
+    CHECK_EQ(rig.world.player.set_wanted_calls, 1);
+    CHECK_EQ(rig.world.player.clear_heat_calls, 1);
+    CHECK_EQ(rig.world.player.wanted, 0);
+}
+
+TEST(Wanted_121_PausePausesTimerWithoutReset_AndWrapReanchors) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Wanted);
+    rig.world.player.wanted = 2;
+
+    rig.node().SlowTick(1000);
+    rig.node().SlowTick(11000);  // 10 s
+
+    rig.world.player.paused = true;
+    rig.node().SlowTick(41000);  // 30 s paused: discarded
+    CHECK_EQ(rig.node().wanted().accumulated_hidden_ms(), 10000);
+    CHECK(!rig.node().wanted().timer_anchored());
+    rig.world.player.paused = false;
+
+    // Clock wrap must re-anchor rather than freeze or fire.
+    rig.node().SlowTick(90000);
+    rig.node().SlowTick(100);
+    CHECK_EQ(rig.world.player.set_wanted_calls, 0);
+
+    rig.node().SlowTick(10100);  // completes the remaining 10 s
+    CHECK_EQ(rig.world.player.set_wanted_calls, 1);
+}
+
+TEST(Wanted_122_BribeChargesCashAndClearsStarsAndHeat) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Wanted);
+    rig.world.player.wanted = 4;
+    rig.economy.cash = 1200;
+
+    CHECK(rig.node().wanted().TryPayNSprayBribe());
+    CHECK_EQ(rig.economy.cash, 700);
+    CHECK_EQ(rig.world.player.wanted, 0);
+    CHECK_EQ(rig.world.player.clear_heat_calls, 1);
+    CHECK(rig.world.notify.Showed("Wanted & Heat cleared"));
+}
+
+TEST(Wanted_123_BribeInsufficientFundsRejected) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Wanted);
+    rig.world.player.wanted = 3;
+    rig.economy.cash = 200;
+
+    CHECK(!rig.node().wanted().TryPayNSprayBribe());
+    CHECK_EQ(rig.economy.cash, 200);
+    CHECK_EQ(rig.world.player.wanted, 3);
+    CHECK_EQ(rig.world.player.clear_heat_calls, 0);
+    CHECK(rig.world.notify.Showed("Insufficient"));
+}
+
+TEST(Wanted_124_OnlineSession_PerformsZeroCalls) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Wanted);
+    rig.world.player.wanted = 3;
+    rig.world.player.online = true;
+
+    rig.node().SlowTick(1000);
+    CHECK(!rig.node().wanted().TryPayNSprayBribe());
+    CHECK_EQ(rig.world.player.set_wanted_calls, 0);
+    CHECK_EQ(rig.world.player.clear_heat_calls, 0);
+    CHECK_EQ(rig.economy.spend_calls, 0);
+}
+
+TEST(Wanted_NoStarsBribeIsRefusedWithAMessage) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Wanted);
+    rig.world.player.wanted = 0;
+    CHECK(!rig.node().wanted().TryPayNSprayBribe());
+    CHECK(rig.world.notify.Showed("No active wanted level"));
+}
+
+// ---- C. arsenal  (C# 01-12, 91, 97, 104, 105, 137, 138) -------------------
+
+TEST(Arsenal_06_InteriorStripRestoresTheHeldWeapon) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.catalog = {100, 200};
+    rig.world.weapon.owned = {200};
+    rig.world.weapon.current = 200;  // carbine in hand
+
+    rig.node().SlowTick(1000);  // outdoors: remembers 200
+    CHECK_EQ(rig.node().arsenal().last_equipped_weapon(), static_cast<uint64_t>(200));
+
+    rig.world.weapon.interior = 42;
+    rig.world.weapon.current = 0;  // stripped on entry
+    rig.node().SlowTick(1250);
+
+    CHECK_EQ(rig.world.weapon.select_calls, 1);
+    CHECK_EQ(rig.world.weapon.current, static_cast<uint64_t>(200));
+    CHECK_EQ(rig.node().arsenal().restore_log_count(), 1);
+    CHECK_EQ(rig.node().arsenal().last_restored_weapon(), 200);
+}
+
+TEST(Arsenal_07_ConfiscatedWeaponIsNotRestoredOrReGranted) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.catalog = {200};
+    rig.world.weapon.owned = {200};
+    rig.world.weapon.current = 200;
+
+    rig.node().SlowTick(1000);
+    rig.world.weapon.owned.clear();  // a mission took it
+    rig.world.weapon.interior = 42;
+    rig.world.weapon.current = 0;
+    rig.node().SlowTick(1250);
+
+    CHECK_EQ(rig.world.weapon.select_calls, 0);
+    CHECK_EQ(rig.world.weapon.give_calls, 0);
+}
+
+TEST(Arsenal_08_SlowTickRespectsTheThrottle) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.interior = 42;
+
+    rig.node().SlowTick(1000);
+    rig.node().SlowTick(1100);
+    rig.node().SlowTick(1199);
+    const int after_three = rig.world.weapon.equip_allow_writes_true;
+    rig.node().SlowTick(1200);
+
+    CHECK_EQ(after_three, 1);
+    CHECK_EQ(rig.world.weapon.equip_allow_writes_true, 2);
+}
+
+TEST(Arsenal_09_ClockWrapDoesNotFreezeTheThrottle) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.interior = 42;
+
+    rig.node().SlowTick(50000);
+    rig.node().SlowTick(100);
+    CHECK_EQ(rig.world.weapon.equip_allow_writes_true, 2);
+}
+
+TEST(Arsenal_10_ProtagonistSwitchResetsTrackedWeapon) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.catalog = {200};
+    rig.world.weapon.owned = {200};
+    rig.world.weapon.current = 200;
+
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.node().arsenal().last_equipped_weapon(), static_cast<uint64_t>(200));
+
+    // The incoming protagonist holds nothing: their own weapon state replaces
+    // the outgoing one, so the memory must not carry across.
+    rig.world.player.handle = 2;
+    rig.world.weapon.current = 0;
+    rig.node().SlowTick(1250);
+
+    CHECK_EQ(rig.node().arsenal().tracked_player_handle(), 2);
+    CHECK_EQ(rig.node().arsenal().last_equipped_weapon(), static_cast<uint64_t>(0));
+    // Nothing may be restored from the previous character's memory.
+    CHECK_EQ(rig.world.weapon.select_calls, 0);
+}
+
+TEST(Arsenal_97_RetryWindowExpiresWhileArmed) {
+    // C# test 97: the 8-tick window decays even while the player is still armed,
+    // so a deliberate holster afterwards is respected instead of being undone.
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.owned = {200};
+    rig.world.weapon.current = 200;  // stays armed
+    rig.world.weapon.interior = 42;
+
+    int t = 1000;
+    for (int i = 0; i < 9; ++i) {
+        rig.node().SlowTick(t);
+        t += 250;
+    }
+    CHECK_EQ(rig.node().arsenal().retries_remaining(), 0);
+
+    rig.world.weapon.current = 0;  // now deliberately holstered
+    rig.node().SlowTick(t);
+    CHECK_EQ(rig.world.weapon.select_calls, 0);
+}
+
+TEST(Arsenal_11_GrantDedupesSkipsUnarmedAndKeepsTheHeldWeapon) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.unarmed = 0;
+    rig.world.weapon.catalog = {0, 100, 100, 200, 300};
+    rig.world.weapon.owned = {100};
+    rig.world.weapon.current = 100;
+
+    const int granted = rig.node().arsenal().GrantPocketArsenal();
+    CHECK_EQ(granted, 3);                                  // 100, 200, 300
+    CHECK_EQ(rig.world.weapon.give_calls, 3);
+    CHECK_EQ(rig.world.weapon.current, static_cast<uint64_t>(100));
+    CHECK(rig.world.weapon.select_calls >= 1);
+}
+
+TEST(Arsenal_12_GrantIsIdempotentAndStopNeverRemovesWeapons) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.catalog = {100, 200, 300};
+
+    CHECK_EQ(rig.node().arsenal().GrantPocketArsenal(), 3);
+    CHECK_EQ(rig.node().arsenal().GrantPocketArsenal(), 3);
+    CHECK_EQ(rig.world.weapon.owned.size(), static_cast<size_t>(6));  // given twice, never removed
+
+    rig.node().SetMaster(false);  // Stop()
+    CHECK_EQ(rig.world.weapon.owned.size(), static_cast<size_t>(6));
+}
+
+TEST(Arsenal_104_OutdoorsFastTickNeverTouchesCombatControls) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.interior = 0;
+
+    rig.node().FastTick();
+    rig.node().FastTick();
+    CHECK_EQ(rig.world.weapon.combat_control_calls, 0);
+    CHECK_EQ(rig.world.weapon.disable_firing_true, 0);
+}
+
+TEST(Arsenal_137_NeverForbidsWeaponEquipping_AcrossTransitions) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.catalog = {200};
+    rig.world.weapon.owned = {200};
+
+    // Interior, exterior, vehicle, toggle on/off, protagonist switch, stop.
+    rig.world.weapon.interior = 42;
+    rig.node().SlowTick(1000);
+    rig.node().FastTick();
+    rig.world.weapon.interior = 0;
+    rig.node().SlowTick(1250);
+    rig.world.player.in_vehicle = true;
+    rig.node().SlowTick(1500);
+    rig.world.player.in_vehicle = false;
+    rig.node().SlowTick(1750);
+    rig.node().SetSwitch(gta6::features::Switch::Arsenal, false);
+    rig.node().SlowTick(2000);
+    rig.world.player.handle = 3;
+    rig.node().SlowTick(2250);
+    rig.node().SetMaster(false);
+
+    CHECK_EQ(rig.world.weapon.equip_allow_writes_false, 0);
+    CHECK(rig.world.weapon.equip_allow_writes_true >= 2);
+}
+
+TEST(Arsenal_GrantRefusesWhenTheBuildHasNoBulkGrantNative) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.bulk_grant = false;
+    rig.world.weapon.catalog = {100, 200};
+
+    CHECK_EQ(rig.node().arsenal().GrantPocketArsenal(), 0);
+    CHECK_EQ(rig.world.weapon.give_calls, 0);
+    CHECK(rig.world.notify.Showed("unavailable"));
+}
+
+TEST(Arsenal_EquipAllowWriteIsCountedUnsupportedWhenTheNativeIsMissing) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Arsenal);
+    rig.world.weapon.equip_allow = false;
+    rig.world.weapon.interior = 42;
+
+    rig.node().SlowTick(1000);
+    CHECK_EQ(rig.world.weapon.equip_allow_writes_true, 0);
+    CHECK(rig.node().arsenal().equip_allow_unsupported_writes() > 0);
+    CHECK_EQ(rig.world.weapon.equip_allow_writes_false, 0);
+}
+
+// ---- events ----------------------------------------------------------------
+
+TEST(Event_SpawnedAndTeleportedAreCounted) {
+    Rig rig;
+    KeroEntitySpawnedV1 spawned{};
+    spawned.kind = KEROSENE_ENTITY_VEHICLE;
+    spawned.model = 0x1234;
+    rig.kerosene.FireEvent(KEROSENE_EVENT_ENTITY_SPAWNED, &spawned, sizeof spawned);
+
+    KeroTeleportedV1 tp{};
+    rig.kerosene.FireEvent(KEROSENE_EVENT_TELEPORTED, &tp, sizeof tp);
+
+    CHECK_EQ(rig.node().state().spawns_seen, 1);
+    CHECK_EQ(rig.node().state().teleports_seen, 1);
+}
+
+TEST(Event_UndersizedPayloadIsRefused) {
+    Rig rig;
+    KeroEntitySpawnedV1 spawned{};
+    rig.kerosene.FireEvent(KEROSENE_EVENT_ENTITY_SPAWNED, &spawned, 4);
+    CHECK_EQ(rig.node().state().spawns_seen, 0);
+}
+
+TEST(Event_EffectsOffStopsEverything) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::CarTheft);
+    rig.kerosene.FireEvent(KEROSENE_EVENT_EFFECTS_OFF, nullptr, 0);
+    CHECK(!rig.node().state().master);
+    CHECK_EQ(rig.node().state().EffectsOnCount(), 0);
+}
+
+// ---- rows ------------------------------------------------------------------
+
+TEST(Row_SelfTestNotifiesAndLogsTheGapCount) {
+    Rig rig;
+    rig.kerosene.Press("Self-test");
+    CHECK_EQ(rig.kerosene.notifications.size(), static_cast<size_t>(1));
+
+    bool found = false;
+    for (const std::string& line : rig.kerosene.logs) {
+        if (line.find("ports 6/8 wired") != std::string::npos) found = true;
+    }
+    CHECK(found);
+}
+
+TEST(Row_BribeActionAnnouncesTheOutcome) {
+    Rig rig;
+    rig.enable(gta6::features::Switch::Wanted);
+    rig.world.player.wanted = 2;
+    rig.economy.cash = 1000;
+    rig.kerosene.Press("Pay 'n' Spray Bribe ($500)");
+    CHECK_EQ(rig.economy.cash, 500);
+    CHECK_EQ(rig.world.player.wanted, 0);
+}
+
+TEST(Row_TogglesDriveTheFeatures) {
+    Rig rig;
+    rig.kerosene.SetToggle("Restoration Enabled", true);
+    rig.kerosene.SetToggle("Instant Car Theft", true);
+    CHECK(rig.node().car_theft().instant_unlock());
+    rig.kerosene.SetToggle("Restoration Enabled", false);
+    CHECK(!rig.node().car_theft().instant_unlock());
+}
+
+TEST(Row_StatusShowsThePortCount) {
+    Rig rig;
+    const std::string text = rig.kerosene.TextOf("Status");
+    CHECK(text.find("ports 6/8") != std::string::npos);
+}
+
+// ---- D. garage ledger  (C# 139-156, 164-169) -------------------------------
+
+TEST(Garage_InsuranceFeeIsTenPercentFlooredAtFiveHundred) {
+    CHECK_EQ(gta6::features::GarageLedger::InsuranceFeeFor(60000), 6000);
+    CHECK_EQ(gta6::features::GarageLedger::InsuranceFeeFor(25000), 2500);
+    CHECK_EQ(gta6::features::GarageLedger::InsuranceFeeFor(6500), 650);
+    CHECK_EQ(gta6::features::GarageLedger::InsuranceFeeFor(1000000), 100000);
+    CHECK_EQ(gta6::features::GarageLedger::InsuranceFeeFor(1000), 500);
+    CHECK_EQ(gta6::features::GarageLedger::InsuranceFeeFor(-5), 500);
+}
+
+TEST(Garage_139_BuyRequiresAnOwnedGarage) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    const auto result = rig.node().garage().TryBuyVehicle("sultan");
+    CHECK_EQ(result.status, gta6::features::OpStatus::NoOwnedGarage);
+    CHECK_EQ(rig.economy.cash, 1000000);
+    CHECK_EQ(rig.node().garage().RecordCount(), 0);
+}
+
+TEST(Garage_139_BuyChargesAndUsesTheNextSlot) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK_EQ(rig.economy.cash, 970000);
+
+    const auto result = rig.node().garage().TryBuyVehicle("sultan");
+    CHECK(result.ok());
+    CHECK_EQ(rig.economy.cash, 910000);
+    CHECK_EQ(result.amount_charged, 60000);
+    CHECK_EQ(rig.node().garage().RecordCount(), 1);
+    CHECK_EQ(rig.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+}
+
+TEST(Garage_140_GarageFullIsDistinctFromNoGarage) {
+    Rig rig;
+    rig.economy.cash = 5000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    for (int i = 0; i < 6; ++i) {
+        CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    }
+    const auto result = rig.node().garage().TryBuyVehicle("sultan");
+    CHECK_EQ(result.status, gta6::features::OpStatus::GarageFull);
+    CHECK_EQ(rig.node().garage().RecordCount(), 6);
+}
+
+TEST(Garage_BuyPersistFailureRefundsAndRollsBack) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    const int after_garage = rig.economy.cash;
+
+    rig.world.persistence.fail_write = true;
+    const auto result = rig.node().garage().TryBuyVehicle("sultan");
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK_EQ(rig.economy.cash, after_garage);
+    CHECK_EQ(rig.node().garage().RecordCount(), 0);
+}
+
+TEST(Garage_141_CallSpawnsOnceThenRefusesASecond) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+
+    const auto first = rig.node().garage().TryCallPersonalVehicle();
+    CHECK(first.ok());
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 1);
+    CHECK(rig.node().garage().HasActiveOut());
+
+    const auto second = rig.node().garage().TryCallPersonalVehicle();
+    CHECK_EQ(second.status, gta6::features::OpStatus::AlreadyOut);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 1);
+}
+
+TEST(Garage_CallRefusesWithAReasonWhenTheBuildCannotSpawn) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+    rig.world.vehicle.supports_spawn = false;
+
+    const auto result = rig.node().garage().TryCallPersonalVehicle();
+    CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
+    // The message must name the real cause, not "move to a road".
+    CHECK(std::strstr(result.message, "model-key") != nullptr);
+}
+
+TEST(Garage_CallSpawnFailureLeavesTheRecordStored) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+    rig.world.vehicle.spawn_ok = false;
+
+    const auto result = rig.node().garage().TryCallPersonalVehicle();
+    CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
+    CHECK(!rig.node().garage().HasActiveOut());
+    CHECK_EQ(rig.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+}
+
+TEST(Garage_144_StoreRequiresProximityThenReleasesTheEntity) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+    rig.node().garage().TryCallPersonalVehicle();
+
+    rig.world.vehicle.px = 5000.0f;
+    rig.world.vehicle.py = 5000.0f;
+    rig.world.vehicle.pz = 0.0f;
+    const auto far = rig.node().garage().TryStoreActiveVehicle();
+    CHECK_EQ(far.status, gta6::features::OpStatus::NotNearGarage);
+    CHECK(rig.node().garage().HasActiveOut());
+
+    rig.world.vehicle.px = 101.0f;
+    rig.world.vehicle.py = -201.0f;
+    rig.world.vehicle.pz = 30.0f;
+    const auto near = rig.node().garage().TryStoreActiveVehicle();
+    CHECK(near.ok());
+    CHECK(!rig.node().garage().HasActiveOut());
+    CHECK_EQ(rig.world.vehicle.mark_calls, 1);
+    CHECK_EQ(rig.world.vehicle.delete_calls, 0);
+}
+
+TEST(Garage_145_StoreRefusedWhileThePlayerSitsInside) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+    rig.node().garage().TryCallPersonalVehicle();
+
+    rig.world.vehicle.player_vehicle = rig.node().garage().ActiveOutHandle();
+    rig.world.vehicle.px = 100.0f;
+    rig.world.vehicle.py = -200.0f;
+    const auto result = rig.node().garage().TryStoreActiveVehicle();
+    CHECK_EQ(result.status, gta6::features::OpStatus::PlayerInsideVehicle);
+    CHECK(rig.node().garage().HasActiveOut());
+}
+
+TEST(Garage_147_DestructionOpensAClaimAndPayingItRestoresTheCar) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+    rig.node().garage().TryCallPersonalVehicle();
+
+    rig.world.vehicle.alive = false;
+    rig.node().garage().SlowTick(1000);
+
+    CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
+    CHECK(!rig.node().garage().HasActiveOut());
+    CHECK_EQ(rig.node().garage().PendingClaimFee(), 6000);
+    CHECK_EQ(rig.world.vehicle.mark_calls, 1);
+
+    const int before = rig.economy.cash;
+    const auto claim = rig.node().garage().TryPayInsuranceClaim();
+    CHECK(claim.ok());
+    CHECK_EQ(claim.amount_charged, 6000);
+    CHECK_EQ(rig.economy.cash, before - 6000);
+    CHECK_EQ(rig.node().garage().DestroyedCount(), 0);
+    CHECK_EQ(rig.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+
+    CHECK_EQ(rig.node().garage().TryPayInsuranceClaim().status,
+             gta6::features::OpStatus::VehicleNotDestroyed);
+}
+
+TEST(Garage_148_ClaimWithInsufficientFundsChangesNothing) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+    rig.node().garage().TryCallPersonalVehicle();
+    rig.world.vehicle.alive = false;
+    rig.node().garage().SlowTick(1000);
+
+    rig.economy.cash = 100;
+    const auto claim = rig.node().garage().TryPayInsuranceClaim();
+    CHECK_EQ(claim.status, gta6::features::OpStatus::InsufficientFunds);
+    CHECK_EQ(rig.economy.cash, 100);
+    CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
+}
+
+TEST(Garage_149_RestartNormalisesOutToStoredAndNeverCharges) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    rig.node().garage().TryBuyVehicle("sultan");
+    rig.node().garage().TryCallPersonalVehicle();
+    CHECK(rig.node().garage().HasActiveOut());
+
+    Rig restarted;
+    restarted.world.persistence.files = rig.world.persistence.files;
+    CHECK(restarted.node().garage().LoadState());
+
+    CHECK_EQ(restarted.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+    CHECK(!restarted.node().garage().HasActiveOut());
+    CHECK_EQ(restarted.node().garage().PendingClaimFee(), 0);
+    CHECK_EQ(restarted.economy.cash, 0);
+}
+
+TEST(Garage_150_CorruptLedgerRefusesLoadAndBlocksEveryOperation) {
+    Rig rig;
+    // A structurally valid ledger with one bad field: a known garage and model,
+    // but a state word that is not one of the three. This isolates the state
+    // parser; an unknown garage is rejected by two separate checks, which would
+    // mask which one fired.
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=2\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|sultan|Corrupted|Shared|0\n"
+        "RECORD_COUNT=3\nEND_OF_FILE\n";
+    CHECK(!rig.node().garage().LoadState());
+    CHECK(rig.node().garage().corrupt());
+
+    rig.economy.cash = 1000000;
+    CHECK_EQ(rig.node().garage().TryBuyVehicle("sultan").status,
+             gta6::features::OpStatus::LedgerCorrupt);
+    CHECK_EQ(rig.node().garage().TryBuyGarage("garage.port_gellhorn").status,
+             gta6::features::OpStatus::LedgerCorrupt);
+    CHECK_EQ(rig.node().garage().TryCallPersonalVehicle().status,
+             gta6::features::OpStatus::LedgerCorrupt);
+    CHECK_EQ(rig.node().garage().TryPayInsuranceClaim().status,
+             gta6::features::OpStatus::LedgerCorrupt);
+}
+
+TEST(Garage_DuplicateSlotOnDiskIsRejected) {
+    Rig rig;
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=2\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
+        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
+        "RECORD_COUNT=4\nEND_OF_FILE\n";
+    CHECK(!rig.node().garage().LoadState());
+    CHECK(rig.node().garage().corrupt());
+}
+
+TEST(Garage_MultipleOutRecordsOnDiskAreRejected) {
+    Rig rig;
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=2\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|sultan|Out|Shared|0\n"
+        "VEH=garage.port_gellhorn|1|sultan|Out|Shared|0\n"
+        "RECORD_COUNT=4\nEND_OF_FILE\n";
+    CHECK(!rig.node().garage().LoadState());
+}
+
+TEST(Garage_143_OnlineBlocksEveryGarageOperation) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.world.player.online = true;
+
+    CHECK_EQ(rig.node().garage().TryBuyGarage("garage.port_gellhorn").status,
+             gta6::features::OpStatus::BlockedInOnline);
+    CHECK_EQ(rig.node().garage().TryBuyVehicle("sultan").status,
+             gta6::features::OpStatus::BlockedInOnline);
+    CHECK_EQ(rig.node().garage().TryCallPersonalVehicle().status,
+             gta6::features::OpStatus::BlockedInOnline);
+    CHECK_EQ(rig.node().garage().TryStoreActiveVehicle().status,
+             gta6::features::OpStatus::BlockedInOnline);
+    CHECK_EQ(rig.node().garage().TryPayInsuranceClaim().status,
+             gta6::features::OpStatus::BlockedInOnline);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
+}
+
+TEST(Garage_SaveCurrentVehicleValidatesTheModelToken) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+
+    CHECK_EQ(rig.node().garage().TrySaveCurrentVehicleToGarage().status,
+             gta6::features::OpStatus::NotInVehicle);
+
+    rig.world.vehicle.in_vehicle = true;
+    rig.world.vehicle.current_vehicle = 77;
+    rig.world.vehicle.current_model = "bad model!";
+    CHECK_EQ(rig.node().garage().TrySaveCurrentVehicleToGarage().status,
+             gta6::features::OpStatus::UnknownVehicleModel);
+
+    rig.world.vehicle.current_model = "ignus_2";
+    CHECK(rig.node().garage().TrySaveCurrentVehicleToGarage().ok());
+    CHECK_EQ(rig.node().garage().RecordCount(), 1);
+}
+
+// ---- blackjack  (C# 55-58, 83-85) -------------------------------------------
+
+TEST(Blackjack_BlackjackPaysThreeToTwo) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& bj = rig.node().blackjack();
+    bj.ForceNextCard(1, gta6::features::Suit::Spades);
+    bj.ForceNextCard(6, gta6::features::Suit::Clubs);
+    bj.ForceNextCard(13, gta6::features::Suit::Hearts);
+    bj.ForceNextCard(5, gta6::features::Suit::Diamonds);
+
+    CHECK(bj.Deal(100));
+    CHECK_EQ(bj.status(), gta6::features::HandStatus::Settled);
+    CHECK_EQ(bj.outcome(), gta6::features::Outcome::PlayerBlackjack);
+    CHECK_EQ(bj.payout(), 150);
+    CHECK_EQ(rig.economy.cash, 1150);
+}
+
+TEST(Blackjack_BustLosesTheStake) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& bj = rig.node().blackjack();
+    bj.ForceNextCard(10, gta6::features::Suit::Spades);
+    bj.ForceNextCard(10, gta6::features::Suit::Clubs);
+    bj.ForceNextCard(6, gta6::features::Suit::Hearts);
+    bj.ForceNextCard(6, gta6::features::Suit::Diamonds);
+
+    CHECK(bj.Deal(100));
+    CHECK_EQ(bj.status(), gta6::features::HandStatus::Playing);
+    bj.ForceNextCard(10, gta6::features::Suit::Spades);
+    CHECK(bj.Hit());
+
+    CHECK_EQ(bj.outcome(), gta6::features::Outcome::DealerWins);
+    CHECK_EQ(rig.economy.cash, 900);
+}
+
+TEST(Blackjack_PushReturnsTheStake) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& bj = rig.node().blackjack();
+    bj.ForceNextCard(10, gta6::features::Suit::Spades);
+    bj.ForceNextCard(10, gta6::features::Suit::Clubs);
+    bj.ForceNextCard(9, gta6::features::Suit::Hearts);
+    bj.ForceNextCard(9, gta6::features::Suit::Diamonds);
+
+    CHECK(bj.Deal(100));
+    CHECK(bj.Stand());
+    CHECK_EQ(bj.outcome(), gta6::features::Outcome::Push);
+    CHECK_EQ(bj.payout(), 0);
+    CHECK_EQ(rig.economy.cash, 1000);
+}
+
+TEST(Blackjack_RejectsBetsOutsideTheRange) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& bj = rig.node().blackjack();
+    CHECK(!bj.Deal(50));
+    CHECK(!bj.Deal(501));
+    CHECK_EQ(rig.economy.cash, 1000);
+}
+
+TEST(Blackjack_RejectsABetTheWalletCannotCover) {
+    Rig rig;
+    rig.economy.cash = 150;
+    CHECK(!rig.node().blackjack().Deal(500));
+    CHECK_EQ(rig.economy.cash, 150);
+}
+
+TEST(Blackjack_DoubleDownNeedsTwoCards) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& bj = rig.node().blackjack();
+    bj.ForceNextCard(2, gta6::features::Suit::Spades);
+    bj.ForceNextCard(2, gta6::features::Suit::Clubs);
+    bj.ForceNextCard(3, gta6::features::Suit::Hearts);
+    bj.ForceNextCard(3, gta6::features::Suit::Diamonds);
+
+    CHECK(bj.Deal(100));
+    bj.ForceNextCard(2, gta6::features::Suit::Spades);
+    CHECK(bj.Hit());
+    CHECK(!bj.DoubleDown());
+}
+
+// ---- stocks  (C# 42-46, 114) ------------------------------------------------
+
+TEST(Stocks_BuyDebitsAndSellCredits) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    auto& st = rig.node().stocks();
+    const int price = st.PriceAt(0);
+
+    const auto buy = st.Buy(st.SymbolAt(0), 10);
+    CHECK(buy.ok());
+    CHECK_EQ(rig.economy.cash, 10000 - price * 10);
+    CHECK_EQ(st.HoldingsAt(0), 10);
+
+    const auto sell = st.Sell(st.SymbolAt(0), 10);
+    CHECK(sell.ok());
+    CHECK_EQ(rig.economy.cash, 10000);
+    CHECK_EQ(st.HoldingsAt(0), 0);
+}
+
+TEST(Stocks_CannotSellMoreThanHeld) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    auto& st = rig.node().stocks();
+    CHECK_EQ(st.Sell(st.SymbolAt(0), 10).status, gta6::features::StockStatus::NotEnoughShares);
+    CHECK_EQ(rig.economy.cash, 10000);
+}
+
+TEST(Stocks_UnknownTickerAndBadQuantityRejected) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    auto& st = rig.node().stocks();
+    CHECK_EQ(st.Buy("NOPE", 10).status, gta6::features::StockStatus::UnknownTicker);
+    CHECK_EQ(st.Buy(st.SymbolAt(0), 0).status, gta6::features::StockStatus::BadQuantity);
+    CHECK_EQ(rig.economy.cash, 10000);
+}
+
+TEST(Stocks_TicksAreDeterministicAndNeverGoNonPositive) {
+    // Reseeding replays the same swing sequence, but a price is state: advancing
+    // twice from the same seed moves from the twice-moved price. Determinism is
+    // therefore two fresh engines with the same seed starting from the same
+    // catalogue, which is what this compares.
+    Rig a;
+    Rig b;
+    a.node().stocks().Seed(99u);
+    b.node().stocks().Seed(99u);
+    for (int i = 0; i < 5; ++i) {
+        a.node().stocks().AdvanceTick();
+        b.node().stocks().AdvanceTick();
+    }
+    CHECK_EQ(a.node().stocks().PriceAt(0), b.node().stocks().PriceAt(0));
+    CHECK_EQ(a.node().stocks().PriceAt(1), b.node().stocks().PriceAt(1));
+
+    auto& st = a.node().stocks();
+
+    for (int i = 0; i < 400; ++i) {
+        st.AdvanceTick();
+        for (int t = 0; t < st.TickerCount(); ++t) CHECK(st.PriceAt(t) >= 1);
+    }
+}
+
+// ---- production wiring (the seam that was missing) -------------------------
+
+TEST(Wiring_InstallsRealPersistenceAndWallet) {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    gta6::ports::Services base = world.services;
+    // Start from the shape the game layer gives us: no persistence, no economy.
+    base.persistence = nullptr;
+    base.economy = nullptr;
+    base.capabilities.persistence = false;
+    base.capabilities.economy = false;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services services = wiring.Build(&kerosene.api, base);
+
+    CHECK(services.persistence != nullptr);
+    CHECK(services.economy != nullptr);
+    CHECK(services.capabilities.persistence);
+    CHECK(services.capabilities.economy);
+    CHECK(services.persistence == &wiring.persistence());
+    CHECK(services.economy == &wiring.wallet());
+}
+
+TEST(Wiring_RefusesWithoutADataFolder) {
+    fake::FakeKerosene kerosene;
+    kerosene.fail_get_data_dir = true;
+    fake::World world;
+    Economy economy;
+    gta6::ports::Services base = world.services;
+    base.economy = &economy;
+    base.capabilities.economy = true;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services services = wiring.Build(&kerosene.api, base);
+
+    CHECK(services.persistence == nullptr);
+    CHECK(services.economy == nullptr);
+    CHECK(!services.capabilities.persistence);
+    CHECK(!services.capabilities.economy);
+
+    bool logged = false;
+    for (const std::string& line : kerosene.logs) {
+        if (line.find("no data folder") != std::string::npos) logged = true;
+    }
+    CHECK(logged);
+}
+
+TEST(Wiring_CapabilitiesMatchPointersInBothConfigurations) {
+    for (int granted = 0; granted < 2; ++granted) {
+        fake::FakeKerosene kerosene;
+        kerosene.fail_get_data_dir = (granted == 0);
+        fake::World world;
+        gta6::addon::Wiring wiring;
+        const gta6::ports::Services services = wiring.Build(&kerosene.api, world.services);
+
+        // The invariant that would have caught the original bug: the menu's
+        // honest capability flag and the installed pointer must agree.
+        CHECK((services.persistence != nullptr) == services.capabilities.persistence);
+        CHECK((services.economy != nullptr) == services.capabilities.economy);
+    }
+}
+
+// ---- wallet ----------------------------------------------------------------
+
+TEST(Wallet_RoundTripsBalanceSpentAndEarned) {
+    fake::Persistence store;
+    gta6::features::Wallet first;
+    first.SetPersistence(&store);
+    first.Credit(5000, "test");
+    CHECK(first.TrySpend(1200, "test"));
+
+    gta6::features::Wallet second;
+    second.SetPersistence(&store);
+    CHECK(second.Load());
+    CHECK_EQ(second.Balance(), 3800);
+    CHECK_EQ(second.TotalSpent(), 1200);
+    CHECK_EQ(second.TotalEarned(), 5000);
+}
+
+TEST(Wallet_FailedWriteRollsBackSpendAndCredit) {
+    fake::Persistence store;
+    store.files["wallet.dat"] = "WALLET_SCHEMA=1\nBALANCE=1000\nSPENT=0\nEARNED=1000\n";
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    CHECK(wallet.Load());
+
+    store.fail_write = true;
+    CHECK(!wallet.TrySpend(300, "test"));
+    CHECK_EQ(wallet.Balance(), 1000);
+    CHECK_EQ(wallet.TotalSpent(), 0);
+
+    wallet.Credit(500, "test");
+    CHECK_EQ(wallet.Balance(), 1000);
+    CHECK_EQ(wallet.TotalEarned(), 1000);
+}
+
+TEST(Wallet_CorruptFileRefusesEveryOperation) {
+    fake::Persistence store;
+    store.files["wallet.dat"] = "WALLET_SCHEMA=1\nBALANCE=oops\nSPENT=0\nEARNED=0\n";
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    CHECK(!wallet.Load());
+    CHECK(wallet.corrupt());
+    CHECK(!wallet.AddFunds(10));
+    CHECK(!wallet.TrySpend(1, "test"));
+}
+
+// ---- saved switches and badges ---------------------------------------------
+
+TEST(Init_SavesAllFourSwitchValues) {
+    Rig rig;
+    const char* labels[] = {gta6::kerosene::labels::kMaster, gta6::kerosene::labels::kCarTheft,
+                            gta6::kerosene::labels::kWanted, gta6::kerosene::labels::kArsenal};
+    for (const char* label : labels) {
+        const fake::ItemRecord* item = rig.kerosene.Find(label);
+        CHECK(item != nullptr);
+        if (item != nullptr) CHECK(item->saved);
+    }
+}
+
+TEST(Init_ReplayedSwitchesWorkInEitherOrder) {
+    // Kerosene replays saved values through the same callbacks. The master first:
+    {
+        Rig rig;
+        rig.kerosene.SetToggle(gta6::kerosene::labels::kMaster, true);
+        rig.kerosene.SetToggle(gta6::kerosene::labels::kCarTheft, true);
+        CHECK(rig.node().car_theft().instant_unlock());
+    }
+    // The feature first: SetMaster re-reads the stored switch either way.
+    {
+        Rig rig;
+        rig.kerosene.SetToggle(gta6::kerosene::labels::kCarTheft, true);
+        CHECK(!rig.node().car_theft().instant_unlock());
+        rig.kerosene.SetToggle(gta6::kerosene::labels::kMaster, true);
+        CHECK(rig.node().car_theft().instant_unlock());
+    }
+}
+
+TEST(Init_BadgesRowsTheEngineCannotSupport) {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    world.weapon.bulk_grant = false;
+    world.vehicle.supports_spawn = false;
+
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    const fake::ItemRecord* arsenal = kerosene.Find(gta6::kerosene::labels::kArsenal);
+    const fake::ItemRecord* grant = kerosene.Find(gta6::kerosene::labels::kGrantArsenal);
+    const fake::ItemRecord* call = kerosene.Find(gta6::kerosene::labels::kCallVehicle);
+    CHECK(arsenal != nullptr);
+    CHECK(grant != nullptr);
+    CHECK(call != nullptr);
+    if (arsenal != nullptr) CHECK_EQ(arsenal->badge, static_cast<int32_t>(KEROSENE_BADGE_NA));
+    if (grant != nullptr) CHECK_EQ(grant->badge, static_cast<int32_t>(KEROSENE_BADGE_NA));
+    if (call != nullptr) CHECK_EQ(call->badge, static_cast<int32_t>(KEROSENE_BADGE_NA));
+}
+
+TEST(Init_LeavesSupportedRowsUnbadged) {
+    Rig rig;  // weapon and vehicle both report support
+    const fake::ItemRecord* arsenal = rig.kerosene.Find(gta6::kerosene::labels::kArsenal);
+    const fake::ItemRecord* grant = rig.kerosene.Find(gta6::kerosene::labels::kGrantArsenal);
+    const fake::ItemRecord* call = rig.kerosene.Find(gta6::kerosene::labels::kCallVehicle);
+    CHECK(arsenal != nullptr);
+    CHECK(grant != nullptr);
+    CHECK(call != nullptr);
+    if (arsenal != nullptr) CHECK_EQ(arsenal->badge, static_cast<int32_t>(KEROSENE_BADGE_NONE));
+    if (grant != nullptr) CHECK_EQ(grant->badge, static_cast<int32_t>(KEROSENE_BADGE_NONE));
+    if (call != nullptr) CHECK_EQ(call->badge, static_cast<int32_t>(KEROSENE_BADGE_NONE));
+}
+
+TEST(Init_BuyVehicleSaysDeliveryIsUnavailable) {
+    Rig rig;
+    const fake::ItemRecord* item = rig.kerosene.Find(gta6::kerosene::labels::kBuyVehicle);
+    CHECK(item != nullptr);
+    if (item != nullptr) {
+        // The row stays a live list so the ledger can be exercised; only the
+        // delivery half is declared unavailable.
+        CHECK(item->kind == fake::ItemKind::List);
+        CHECK(item->description.find("model-key table") != std::string::npos);
+    }
+}
+
+// ---- persistence backup ----------------------------------------------------
+
+TEST(Persistence_ReadFallsBackToTheBackup) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "gtavi_restoration_bak_test";
+    CHECK(!ec);
+    if (ec) return;
+    fs::remove_all(dir, ec);
+    ec.clear();
+    fs::create_directories(dir, ec);
+    CHECK(!ec);
+    if (ec) return;
+
+    gta6::kerosene::FilePersistence store;
+    const std::string prefix = dir.string() + "\\";
+    store.SetDataDir(prefix.c_str());
+
+    CHECK(store.Write("wallet.dat", "first", 5));
+    CHECK(store.Write("wallet.dat", "second", 6));
+    CHECK(fs::exists(dir / "wallet.dat.bak"));
+
+    // Missing primary: the backup is the previous good state.
+    CHECK(fs::remove(dir / "wallet.dat", ec));
+    CHECK(!ec);
+    char out[32] = {};
+    std::size_t read = 0;
+    CHECK(store.Read("wallet.dat", out, sizeof out, &read));
+    CHECK_EQ(read, static_cast<std::size_t>(5));
+    CHECK_STR(std::string(out, read), "first");
+
+    // Zero-byte primary: the shape a crash-truncated write leaves.
+    std::FILE* truncated = std::fopen((dir / "wallet.dat").string().c_str(), "wb");
+    CHECK(truncated != nullptr);
+    if (truncated != nullptr) std::fclose(truncated);
+    std::memset(out, 0, sizeof out);
+    read = 0;
+    CHECK(store.Read("wallet.dat", out, sizeof out, &read));
+    CHECK_EQ(read, static_cast<std::size_t>(5));
+    CHECK_STR(std::string(out, read), "first");
+
+    fs::remove_all(dir, ec);
+}
+
+// ---- money messages --------------------------------------------------------
+
+TEST(Money_BuyGarageWithUnwritableWalletIsNotInsufficientFunds) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    rig.economy.fail_spend = true;
+
+    const auto result = rig.node().garage().TryBuyGarage("garage.port_gellhorn");
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(std::strstr(result.message, "could not be saved") != nullptr);
+}
+
+TEST(Money_BuyVehicleWithUnwritableWalletIsNotInsufficientFunds) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+
+    rig.economy.fail_spend = true;
+    const auto result = rig.node().garage().TryBuyVehicle("sultan");
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(std::strstr(result.message, "could not be saved") != nullptr);
+}
+
+TEST(Money_ClaimWithUnwritableWalletIsNotInsufficientFunds) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+    rig.world.vehicle.alive = false;
+    rig.node().garage().SlowTick(1000);
+    CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
+
+    rig.economy.fail_spend = true;
+    const auto result = rig.node().garage().TryPayInsuranceClaim();
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(std::strstr(result.message, "could not be saved") != nullptr);
+}
+
+TEST(Money_BlackjackDealWithUnwritableWalletIsNotInsufficientFunds) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    rig.economy.fail_spend = true;
+
+    auto& blackjack = rig.node().blackjack();
+    CHECK(!blackjack.Deal(100));
+    CHECK(std::strstr(blackjack.last_message(), "could not be saved") != nullptr);
+}
+
+TEST(Money_BlackjackDoubleWithUnwritableWalletIsNotInsufficientFunds) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& blackjack = rig.node().blackjack();
+    blackjack.ForceNextCard(2, gta6::features::Suit::Spades);
+    blackjack.ForceNextCard(6, gta6::features::Suit::Clubs);
+    blackjack.ForceNextCard(3, gta6::features::Suit::Hearts);
+    blackjack.ForceNextCard(5, gta6::features::Suit::Diamonds);
+    CHECK(blackjack.Deal(100));
+
+    rig.economy.fail_spend = true;
+    CHECK(!blackjack.DoubleDown());
+    CHECK(std::strstr(blackjack.last_message(), "could not be saved") != nullptr);
+}
+
+TEST(Money_StockBuyWithUnwritableWalletIsNotInsufficientFunds) {
+    Rig rig;
+    auto& stocks = rig.node().stocks();
+    rig.economy.cash = 10000;
+    rig.economy.fail_spend = true;
+
+    const auto result = stocks.Buy(stocks.SymbolAt(0), 10);
+    CHECK_EQ(result.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK(std::strstr(result.message, "could not be saved") != nullptr);
+
+    // Negative control: a genuinely short balance still reads as funds.
+    rig.economy.fail_spend = false;
+    rig.economy.cash = 0;
+    CHECK_EQ(stocks.Buy(stocks.SymbolAt(0), 10).status,
+             gta6::features::StockStatus::InsufficientFunds);
+}
+
+TEST(Money_BribeWithUnwritableWalletIsNotInsufficientFunds) {
+    Rig rig;
+    rig.world.player.wanted = 2;
+    rig.economy.cash = 5000;
+    rig.economy.fail_spend = true;
+
+    auto& wanted = rig.node().wanted();
+    CHECK(!wanted.TryPayNSprayBribe());
+    CHECK(std::strstr(wanted.last_message(), "could not be saved") != nullptr);
+}
+
+// ---- entry point -----------------------------------------------------------
+int main() {
+    int failed_tests = 0;
+    const int total = static_cast<int>(Registry().size());
+
+    for (const TestCase& test : Registry()) {
+        g_current_test = test.name;
+        g_failures.clear();
+        test.fn();
+        if (!g_failures.empty()) {
+            ++failed_tests;
+            std::printf("FAIL %s\n", test.name);
+            for (const std::string& line : g_failures) std::printf("%s\n", line.c_str());
+        }
+    }
+
+    std::printf("\n%d/%d tests passed (%d checks)\n", total - failed_tests, total, g_checks);
+    return failed_tests == 0 ? 0 : 1;
+}

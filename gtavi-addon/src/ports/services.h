@@ -1,0 +1,197 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// The game seam.
+//
+// These interfaces mirror the C# seams one-for-one, method names included, so
+// that a C++ test can be read side by side with the C# test it replaces. That
+// parity is the whole point of the port: the behaviour is re-implemented, the
+// contract is not.
+//
+// Rules:
+//   * src/features and src/kerosene may include this header, never ViceHook.
+//   * src/game implements it against ViceHook natives.
+//   * tests implement it with recording fakes.
+//
+// A port that is not wired yet must answer "no" AND have its capability flag
+// false, so the menu shows "ports N/8" instead of pretending to work.
+// ---------------------------------------------------------------------------
+
+#include <cstddef>
+#include <cstdint>
+
+namespace gta6::ports {
+
+// Mirrors the C# ProtagonistId. GTA VI's leads are Jason and Lucia; Shared and
+// Unknown exist so ported logic keeps its three-way meaning.
+enum class Protagonist : int { Unknown = 0, Jason = 1, Lucia = 2, Shared = 4 };
+
+// The wall-clock source every timer uses. C# used Game.GameTime (ms) and every
+// throttle had to survive a wrap or a save-load reset.
+struct Capabilities {
+    bool player = false;
+    bool vehicle = false;
+    bool weapon = false;
+    bool economy = false;
+    bool world = false;
+    bool blip = false;
+    bool persistence = false;
+    bool notify = false;
+
+    int Wired() const {
+        return (player ? 1 : 0) + (vehicle ? 1 : 0) + (weapon ? 1 : 0) + (economy ? 1 : 0) +
+               (world ? 1 : 0) + (blip ? 1 : 0) + (persistence ? 1 : 0) + (notify ? 1 : 0);
+    }
+    static constexpr int kTotal = 8;
+};
+
+// ---- IGameContext + IWantedSystemAdapter -----------------------------------
+// Folded into one service because both answer questions about the local player,
+// and every module that gates on one gates on the other.
+struct IPlayerService {
+    virtual ~IPlayerService() = default;
+
+    // IGameContext (11 members, same names as C#)
+    virtual bool IsPlayerReady() = 0;
+    virtual int PlayerHandle() = 0;
+    virtual bool IsInCutscene() = 0;
+    virtual bool IsPaused() = 0;
+    virtual bool IsLoading() = 0;
+    virtual bool IsOnlineSession() = 0;
+    virtual bool IsInVehicle() = 0;
+    virtual bool IsScreenFadedOut() = 0;
+    virtual bool IsMissionActive() = 0;
+    virtual Protagonist CurrentProtagonist() = 0;
+    virtual int GameTimeMs() = 0;
+
+    // IWantedSystemAdapter
+    virtual int WantedLevel() = 0;
+    virtual void SetWantedLevel(int level) = 0;
+    virtual void SetMaxWantedLevel(int max_level) = 0;
+    virtual bool ArePoliceSpottingPlayer() = 0;
+    virtual void ClearCriminalProfileHeat() = 0;
+};
+
+// ---- ICarTheftAdapter ------------------------------------------------------
+// The vehicle half. PV/garage methods land here in Phase 2.
+struct IVehicleService {
+    virtual ~IVehicleService() = default;
+
+    // ICarTheftAdapter
+    virtual int GetTargetVehicleHandle() = 0;
+    virtual bool IsVehicleLocked(int vehicle_handle) = 0;
+    virtual bool UnlockVehicle(int vehicle_handle) = 0;
+    virtual void DisableAlarm(int vehicle_handle) = 0;
+    virtual void PacifyDriver(int vehicle_handle) = 0;
+
+    // Needed by the theft guard: never treat the player's own car as a target.
+    virtual int PlayerVehicle() = 0;
+    virtual bool IsPlayerOccupyingVehicle(int vehicle_handle) = 0;
+
+    // ---- garage and personal vehicle (phase 2) ----------------------------
+    // Survival is model-aware because GTA V (and VI) recycle handles: a reused
+    // handle holding a different car must read as "gone", not "alive".
+    // Spawning needs a model name -> 64-bit key table, which this build does not
+    // give us. Asking first lets the garage refuse with a reason instead of a
+    // generic "delivery failed".
+    virtual bool SupportsSpawn() = 0;
+    virtual bool SupportsModelIdentity() = 0;
+
+    virtual bool IsVehicleAliveWithModel(int vehicle_handle, const char* model_id) = 0;
+    virtual bool GetVehiclePosition(int vehicle_handle, float* x, float* y, float* z) = 0;
+    virtual bool TryGetRoadSpawnNearPlayer(float min_distance, float max_distance, float* x,
+                                          float* y, float* z) = 0;
+    virtual bool SpawnPersonalVehicle(const char* model_id, float x, float y, float z,
+                                     int* out_handle) = 0;
+    virtual bool TryGetCurrentPlayerVehicleInfo(int* out_handle, char* model_out,
+                                               std::size_t model_capacity, bool* out_is_bike) = 0;
+    // Ownership-aware cleanup. Deleting a borrowed or tracked entity is a bug, so
+    // the engine only ever asks for these on entities it spawned itself.
+    virtual void DeleteEntity(int vehicle_handle) = 0;
+    virtual void MarkNoLongerNeeded(int vehicle_handle) = 0;
+};
+
+// ---- IWeaponService --------------------------------------------------------
+struct IWeaponService {
+    virtual ~IWeaponService() = default;
+
+    // ---- what this game build can actually do ------------------------------
+    // Build 1.0.2.1 has no SET_CAN_PED_EQUIP_ALL_WEAPONS and no bulk
+    // give-weapon native. Rather than pretend, the two operations that need
+    // them ask first and the feature refuses with a stated reason.
+    virtual bool SupportsBulkGrant() = 0;
+    virtual bool SupportsEquipAllow() = 0;
+
+    virtual std::uint64_t UnarmedWeaponId() = 0;
+    virtual std::uint64_t CurrentWeaponId() = 0;
+    virtual int GetPlayerInteriorId() = 0;
+    virtual bool HasWeapon(std::uint64_t weapon_id) = 0;
+    virtual bool SelectWeapon(std::uint64_t weapon_id) = 0;
+    virtual void EnableCombatControlsThisFrame() = 0;
+    virtual void SetDisablePlayerFiring(bool disable) = 0;
+    // Must never be called with false: that forbids every weapon. See the
+    // 2026-11-29 weapon-wheel incident and C# tests 137/138.
+    virtual void SetCanEquipAllWeapons(bool allow) = 0;
+    virtual const std::uint64_t* AllValidWeaponIds(std::size_t* count) = 0;
+    virtual bool GiveWeaponWithMaxAmmo(std::uint64_t weapon_id) = 0;
+};
+
+// ---- IEconomyService -------------------------------------------------------
+struct IEconomyService {
+    virtual ~IEconomyService() = default;
+    virtual int Cash() = 0;
+    virtual bool TrySpend(int amount, const char* reason) = 0;
+    virtual void Credit(int amount, const char* reason) = 0;
+};
+
+// ---- IWorldService ---------------------------------------------------------
+struct IWorldService {
+    virtual ~IWorldService() = default;
+    virtual bool IsInterior() = 0;
+    virtual void SetClockHours(double hours) = 0;
+};
+
+// ---- IBlipService ----------------------------------------------------------
+struct IBlipService {
+    virtual ~IBlipService() = default;
+    virtual bool SetWaypoint(float x, float y, float z) = 0;
+};
+
+// ---- IPersistence ----------------------------------------------------------
+struct IPersistence {
+    virtual ~IPersistence() = default;
+    // Relative to the addon's own data folder, mods\Kerosene\addons\<id>.
+    virtual bool Write(const char* name, const void* data, std::size_t bytes) = 0;
+    virtual bool Read(const char* name, void* out, std::size_t bytes, std::size_t* read) = 0;
+};
+
+// ---- INotificationService --------------------------------------------------
+// C# had this seam too: modules announce outcomes themselves, not only through
+// the menu handler.
+struct INotify {
+    virtual ~INotify() = default;
+    virtual void Show(const char* utf8) = 0;
+    virtual void Log(const char* utf8) = 0;
+};
+
+struct Services {
+    IPlayerService* player = nullptr;
+    IVehicleService* vehicle = nullptr;
+    IWeaponService* weapon = nullptr;
+    IEconomyService* economy = nullptr;
+    IWorldService* world = nullptr;
+    IBlipService* blip = nullptr;
+    IPersistence* persistence = nullptr;
+    INotify* notify = nullptr;
+    Capabilities capabilities{};
+
+    bool AnyWired() const { return capabilities.Wired() > 0; }
+};
+
+// ---- shared timing ---------------------------------------------------------
+// The C# rule, copied exactly: run when there is no previous tick, when the
+// clock went backwards (wrap or save-load), or when the interval has elapsed.
+inline bool IntervalElapsed(bool has_run, int now_ms, int last_ms, int interval_ms) {
+    return !has_run || now_ms < last_ms || (now_ms - last_ms) >= interval_ms;
+}
+
+}  // namespace gta6::ports

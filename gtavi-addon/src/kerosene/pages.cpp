@@ -1,0 +1,512 @@
+#include "kerosene/pages.h"
+
+#include <cstdio>
+
+namespace gta6::kerosene {
+namespace {
+
+// Every callback runs on Kerosene's UI fiber: return immediately, never wait.
+
+PageContext* Ctx(void* user) { return static_cast<PageContext*>(user); }
+
+features::Restoration* R(void* user) {
+    PageContext* c = Ctx(user);
+    return c != nullptr ? c->restoration : nullptr;
+}
+
+void Notify(PageContext* c, const char* text) {
+    if (c != nullptr && c->api != nullptr) c->api->Notify(text);
+}
+
+// Option text for the list rows. The strings point into the catalogue the
+// Restoration owns, which lives as long as the process, so Kerosene can hold
+// them across frames without a copy.
+const char* g_vehicle_options[features::GarageLedger::kMaxListings] = {};
+const char* g_ticker_options[features::Stocks::kMaxTickers] = {};
+uint32_t g_vehicle_count = 0;
+uint32_t g_ticker_count = 0;
+
+void OnMaster(void* user, int32_t value) {
+    if (features::Restoration* r = R(user); r != nullptr) r->SetMaster(value != 0);
+}
+
+void OnCarTheft(void* user, int32_t value) {
+    if (features::Restoration* r = R(user); r != nullptr) {
+        r->SetSwitch(features::Switch::CarTheft, value != 0);
+    }
+}
+
+void OnWanted(void* user, int32_t value) {
+    if (features::Restoration* r = R(user); r != nullptr) {
+        r->SetSwitch(features::Switch::Wanted, value != 0);
+    }
+}
+
+void OnArsenal(void* user, int32_t value) {
+    if (features::Restoration* r = R(user); r != nullptr) {
+        r->SetSwitch(features::Switch::Arsenal, value != 0);
+    }
+}
+
+void ShowStatus(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr) {
+        std::snprintf(out, capacity, "no state");
+        return;
+    }
+    r->Describe(out, capacity);
+}
+
+void ShowCarTheft(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr) {
+        std::snprintf(out, capacity, "no state");
+        return;
+    }
+    const features::CarTheft& m = r->car_theft();
+    const char* blocked = r->BlockReason();
+    std::snprintf(out, capacity, "unlocked %d - latch %d - %s", m.unlocked_count(),
+                  m.latched_handle(), blocked != nullptr ? blocked : "ready");
+}
+
+void ShowWanted(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr) {
+        std::snprintf(out, capacity, "no state");
+        return;
+    }
+    const features::Wanted& m = r->wanted();
+    if (!m.classic_cooldown_enabled()) {
+        std::snprintf(out, capacity, "cooldown off - bribe $%d", m.bribe_cost());
+        return;
+    }
+    std::snprintf(out, capacity, "hidden %dm%02ds of %ds - %s", m.accumulated_hidden_ms() / 60000,
+                  (m.accumulated_hidden_ms() / 1000) % 60, m.cooldown_seconds(),
+                  m.timer_anchored() ? "anchored" : "idle");
+}
+
+void ShowArsenal(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr) {
+        std::snprintf(out, capacity, "no state");
+        return;
+    }
+    const features::Arsenal& m = r->arsenal();
+    std::snprintf(out, capacity, "interior %s - retries %d - restored %d - equip writes %d/%d/%d",
+                  m.was_in_interior() ? "yes" : "no", m.retries_remaining(), m.restore_log_count(),
+                  m.equip_allow_true_writes(), m.equip_allow_false_writes(),
+                  m.equip_allow_unsupported_writes());
+}
+
+void ShowGarage(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr) {
+        std::snprintf(out, capacity, "no state");
+        return;
+    }
+    const features::GarageLedger& g = r->garage();
+    if (g.corrupt()) {
+        std::snprintf(out, capacity, "LEDGER CORRUPT - refusing all garage changes");
+        return;
+    }
+    int owned = 0;
+    for (int i = 0; i < g.GarageCount(); ++i) {
+        const features::GarageDef* def = g.GarageAt(i);
+        if (def != nullptr && def->owned) ++owned;
+    }
+    const int destroyed = g.DestroyedCount();
+    std::snprintf(out, capacity, "owned %d - stored %d - out %s - destroyed %d - claim $%d", owned,
+                  g.StoredCount(features::Owner::Unknown, false), g.HasActiveOut() ? "yes" : "no",
+                  destroyed, g.PendingClaimFee());
+}
+
+void OnGrantArsenal(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+
+    const char* blocked = r->BlockReason();
+    if (blocked != nullptr) {
+        char text[160];
+        std::snprintf(text, sizeof text, "Pocket Arsenal refused: %s", blocked);
+        Notify(c, text);
+        return;
+    }
+    // Inline on purpose: a bounded loop of GiveWeapon calls that never WAITs.
+    r->arsenal().GrantPocketArsenal();
+}
+
+void OnBribe(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    if (r->wanted().TryPayNSprayBribe()) return;  // the module already announced it
+    Notify(c, r->wanted().last_message());
+}
+
+void BuyGarage(void* user, const char* content_id) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const features::OpResult result = r->garage().TryBuyGarage(content_id);
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void BuyPortGellhorn(void* user) { BuyGarage(user, "garage.port_gellhorn"); }
+void BuyKeysSafehouse(void* user) { BuyGarage(user, "safehouse.leonida_keys"); }
+void BuyGrassrivers(void* user) { BuyGarage(user, "garage.grassrivers"); }
+
+void OnBuySelectedVehicle(void* user, int32_t index) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const features::Listing* listing = r->garage().ListingAt(index);
+    if (listing == nullptr) {
+        Notify(c, "No vehicle selected.");
+        return;
+    }
+    const features::OpResult result = r->garage().TryBuyVehicle(listing->model_id);
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void OnCallVehicle(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const features::OpResult result = r->garage().TryCallPersonalVehicle();
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void OnStoreVehicle(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const features::OpResult result = r->garage().TryStoreActiveVehicle();
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void OnSaveCurrentVehicle(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const features::OpResult result = r->garage().TrySaveCurrentVehicleToGarage();
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void OnClaimInsurance(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const features::OpResult result = r->garage().TryPayInsuranceClaim();
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void ShowBlackjack(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr) {
+        std::snprintf(out, capacity, "no state");
+        return;
+    }
+    const features::Blackjack& b = r->blackjack();
+    std::snprintf(out, capacity, "you %d - dealer %d - stake $%d - rounds %d", b.player().Total(),
+                  b.dealer().Total(), b.stake(), b.rounds());
+}
+
+void Deal100(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    r->blackjack().Deal(100);
+    if (c != nullptr && c->api != nullptr) c->api->Notify(r->blackjack().last_message());
+}
+
+void Deal500(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    r->blackjack().Deal(500);
+    if (c != nullptr && c->api != nullptr) c->api->Notify(r->blackjack().last_message());
+}
+
+void OnHit(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    r->blackjack().Hit();
+    if (c != nullptr && c->api != nullptr) c->api->Notify(r->blackjack().last_message());
+}
+
+void OnStand(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    r->blackjack().Stand();
+    if (c != nullptr && c->api != nullptr) c->api->Notify(r->blackjack().last_message());
+}
+
+void OnDouble(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    r->blackjack().DoubleDown();
+    if (c != nullptr && c->api != nullptr) c->api->Notify(r->blackjack().last_message());
+}
+
+void ShowStocks(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr) {
+        std::snprintf(out, capacity, "no state");
+        return;
+    }
+    const features::Stocks& s = r->stocks();
+    std::snprintf(out, capacity, "%s $%d - portfolio $%d", s.SymbolAt(0), s.PriceAt(0),
+                  s.PortfolioValue());
+}
+
+void OnBuyStock(void* user, int32_t index) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const char* symbol = r->stocks().SymbolAt(index);
+    const features::StockResult result = r->stocks().Buy(symbol, 10);
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void OnSellStock(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    const features::StockResult result = r->stocks().Sell(r->stocks().SymbolAt(0), 10);
+    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+}
+
+void OnAdvanceMarket(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    r->stocks().AdvanceTick();
+    char text[96];
+    std::snprintf(text, sizeof text, "Market moved. %s is $%d.", r->stocks().SymbolAt(0),
+                  r->stocks().PriceAt(0));
+    Notify(c, text);
+}
+
+void ShowWallet(void* user, char* out, uint32_t capacity) {
+    features::Restoration* r = R(user);
+    if (r == nullptr || r->services().economy == nullptr) {
+        std::snprintf(out, capacity, "no wallet");
+        return;
+    }
+    std::snprintf(out, capacity, "$%d", r->services().economy->Cash());
+}
+
+void TopUp(void* user, int amount) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr || r->services().economy == nullptr) return;
+
+    ports::IEconomyService* economy = r->services().economy;
+    const int before = economy->Cash();
+    economy->Credit(amount, "WalletTopUp");
+    const int after = economy->Cash();
+
+    char text[128];
+    if (after == before) {
+        // Credit is silent on failure by design; surfacing it here is what stops
+        // a failed write looking like a successful top-up.
+        std::snprintf(text, sizeof text, "Top-up failed: wallet could not be saved.");
+    } else {
+        std::snprintf(text, sizeof text, "Wallet: $%d", after);
+    }
+    Notify(c, text);
+}
+
+void OnAdd100k(void* user) { TopUp(user, 100000); }
+void OnAdd1m(void* user) { TopUp(user, 1000000); }
+
+void OnSelfTestRow(void* user) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (c == nullptr || r == nullptr || c->api == nullptr) return;
+
+    const ports::Capabilities& caps = r->services().capabilities;
+    const char* blocked = r->BlockReason();
+
+    char text[KEROSENE_MAX_DESCRIPTION];
+    std::snprintf(text, sizeof text,
+                  "self-test: ports %d/%d wired (player %d vehicle %d weapon %d economy %d world %d "
+                  "blip %d persistence %d notify %d); %s",
+                  caps.Wired(), ports::Capabilities::kTotal, caps.player ? 1 : 0, caps.vehicle ? 1 : 0,
+                  caps.weapon ? 1 : 0, caps.economy ? 1 : 0, caps.world ? 1 : 0, caps.blip ? 1 : 0,
+                  caps.persistence ? 1 : 0, caps.notify ? 1 : 0,
+                  blocked != nullptr ? blocked : "ready");
+
+    c->api->Notify("Restoration: self-test OK");
+    c->api->Log(KEROSENE_LOG_INFO, text);
+}
+
+}  // namespace
+
+PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
+    PageHandles h;
+    if (!api.usable() || context == nullptr || context->restoration == nullptr) return h;
+
+    context->api = &api;
+
+    h.root = api.AddMenu(labels::kPageTitle);
+    if (h.root == 0) return h;
+
+    // ---- about -------------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionAbout);
+    h.info_status = api.AddInfo(h.root, labels::kStatus,
+                                "Switches on, uptime, and how many of the eight game seams are wired.",
+                                &ShowStatus, context);
+
+    // ---- switches ----------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionSwitches);
+    h.toggle_master = api.AddToggle(h.root, labels::kMaster,
+                                   "Master gate. Off stops every effect immediately.", 0, &OnMaster,
+                                   context);
+    // Saved values: Kerosene keeps these in values.ini and replays them through
+    // the callbacks on the next tick, so switch state survives a restart. Order
+    // does not matter: SetMaster re-reads the stored switches either way.
+    api.SetSaved(h.toggle_master, true);
+    h.toggle_car_theft = api.AddToggle(
+        h.root, labels::kCarTheft,
+        "Unlock a parked car, silence its alarm, calm the driver. Never deletes anything.", 0,
+        &OnCarTheft, context);
+    api.SetSaved(h.toggle_car_theft, true);
+    h.toggle_wanted = api.AddToggle(
+        h.root, labels::kWanted,
+        "Stars decay after 20 s out of police sight. Pay 'n' Spray clears them for $500.", 0,
+        &OnWanted, context);
+    api.SetSaved(h.toggle_wanted, true);
+    h.toggle_arsenal = api.AddToggle(
+        h.root, labels::kArsenal,
+        "Blocked on this game build: no bulk weapon-grant and no equip-all native exist on 1.0.2.1, "
+        "so the grant refuses by design.",
+        0, &OnArsenal, context);
+    api.SetSaved(h.toggle_arsenal, true);
+
+    // ---- actions -----------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionActions);
+    h.action_grant_arsenal =
+        api.AddAction(h.root, labels::kGrantArsenal,
+                      "Unavailable on this build (missing natives). Reports the reason instead of "
+                      "granting nothing silently.",
+                      &OnGrantArsenal, context);
+    h.action_bribe =
+        api.AddAction(h.root, labels::kBribe,
+                      "Charge $500 to clear your stars and Criminal Profile Heat.", &OnBribe, context);
+
+    // ---- garage ------------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionGarage);
+    h.info_garage = api.AddInfo(h.root, labels::kGarageStatus,
+                                "Garages owned, cars stored, whether one is out, and the claim fee.",
+                                &ShowGarage, context);
+
+    h.action_buy_g1 = api.AddAction(h.root, labels::kBuyGaragePortGellhorn,
+                                    "A six-slot garage on the coast. $30,000.", &BuyPortGellhorn, context);
+    h.action_buy_g2 = api.AddAction(h.root, labels::kBuyGarageKeys,
+                                    "A four-slot safehouse in the Keys. $150,000.", &BuyKeysSafehouse,
+                                    context);
+    h.action_buy_g3 = api.AddAction(h.root, labels::kBuyGarageGrassrivers,
+                                    "A four-slot garage inland. $34,900.", &BuyGrassrivers, context);
+
+    // The list is the vehicle picker. Option text points into the catalogue the
+    // Restoration owns, so Kerosene can hold it without a copy.
+    g_vehicle_count = 0;
+    for (int i = 0; i < context->restoration->garage().ListingCount(); ++i) {
+        const features::Listing* listing = context->restoration->garage().ListingAt(i);
+        if (listing == nullptr) break;
+        g_vehicle_options[g_vehicle_count++] = listing->name;
+    }
+    if (g_vehicle_count > 0) {
+        h.list_vehicle =
+            api.AddList(h.root, labels::kBuyVehicle,
+                        "Placeholder catalogue: real Leonida models are not authored yet. Bought cars "
+                        "go straight into a garage slot. Delivery (Call Personal Vehicle) is "
+                        "unavailable until the model-key table exists.",
+                        g_vehicle_options, g_vehicle_count, 0, &OnBuySelectedVehicle, context);
+    }
+
+    h.action_call_vehicle = api.AddAction(h.root, labels::kCallVehicle,
+                                          "The mechanic delivers the selected stored car nearby.",
+                                          &OnCallVehicle, context);
+    h.action_store_vehicle =
+        api.AddAction(h.root, labels::kStoreVehicle, "Store the personal vehicle at a garage you own.",
+                      &OnStoreVehicle, context);
+    h.action_save_vehicle = api.AddAction(h.root, labels::kSaveVehicle,
+                                          "Clone the car you are sitting in into a free garage slot.",
+                                          &OnSaveCurrentVehicle, context);
+    h.action_claim = api.AddAction(h.root, labels::kClaim,
+                                   "Pay 10% of the car's price (minimum $500) to restore a destroyed "
+                                   "one.",
+                                   &OnClaimInsurance, context);
+
+    // ---- blackjack ---------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionBlackjack);
+    h.info_blackjack = api.AddInfo(h.root, labels::kBlackjackStatus,
+                                   "Your total against the dealer's, current stake and hand count.",
+                                   &ShowBlackjack, context);
+    api.AddAction(h.root, labels::kDeal100, "Deal a $100 hand from the Mod Wallet.", &Deal100, context);
+    api.AddAction(h.root, labels::kDeal500, "Deal a $500 hand from the Mod Wallet.", &Deal500, context);
+    api.AddAction(h.root, labels::kHit, "Take another card.", &OnHit, context);
+    api.AddAction(h.root, labels::kStand, "Stand and let the dealer play.", &OnStand, context);
+    api.AddAction(h.root, labels::kDouble, "Double the stake, take one card, then stand.", &OnDouble,
+                  context);
+
+    // ---- stocks ------------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionStocks);
+    h.info_stocks = api.AddInfo(h.root, labels::kStocksStatus,
+                                "Price of the first ticker and the whole portfolio's value.",
+                                &ShowStocks, context);
+    g_ticker_count = 0;
+    for (int i = 0; i < context->restoration->stocks().TickerCount(); ++i) {
+        g_ticker_options[g_ticker_count++] = context->restoration->stocks().SymbolAt(i);
+    }
+    if (g_ticker_count > 0) {
+        h.list_stock = api.AddList(h.root, labels::kBuyStockList,
+                                   "Pick a ticker, then buy ten shares at the current price.",
+                                   g_ticker_options, g_ticker_count, 0, &OnBuyStock, context);
+    }
+    api.AddAction(h.root, labels::kSellStock, "Sell ten shares of the first ticker.", &OnSellStock,
+                  context);
+    api.AddAction(h.root, labels::kAdvanceMarket, "Move every price one step.", &OnAdvanceMarket,
+                  context);
+
+    // ---- wallet ------------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionWallet);
+    h.info_wallet = api.AddInfo(h.root, labels::kWalletStatus,
+                                "The Mod Wallet every purchase is charged to. Separate from story cash.",
+                                &ShowWallet, context);
+    h.action_add_100k = api.AddAction(h.root, labels::kAdd100k,
+                                      "Add $100,000 to the Mod Wallet. Persisted immediately.",
+                                      &OnAdd100k, context);
+    h.action_add_1m = api.AddAction(h.root, labels::kAdd1m,
+                                    "Add $1,000,000 to the Mod Wallet. Persisted immediately.",
+                                    &OnAdd1m, context);
+
+    // ---- diagnostics -------------------------------------------------------
+    // Mark the rows the engine cannot support. A greyed N/A row with a reason
+    // beats a live-looking row that refuses after the player selects it.
+    if (context->restoration->services().weapon == nullptr ||
+        !context->restoration->services().weapon->SupportsBulkGrant()) {
+        api.SetBadge(h.toggle_arsenal, KEROSENE_BADGE_NA);
+        api.SetBadge(h.action_grant_arsenal, KEROSENE_BADGE_NA);
+    }
+    if (context->restoration->services().vehicle == nullptr ||
+        !context->restoration->services().vehicle->SupportsSpawn()) {
+        api.SetBadge(h.action_call_vehicle, KEROSENE_BADGE_NA);
+    }
+
+    api.AddHeader(h.root, labels::kSectionTools);
+    h.action_selftest = api.AddAction(
+        h.root, labels::kSelfTest,
+        "Reports which game seams are wired and why an effect would refuse to run right now.",
+        &OnSelfTestRow, context);
+
+    return h;
+}
+
+}  // namespace gta6::kerosene

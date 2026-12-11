@@ -1,0 +1,210 @@
+#!/bin/sh
+# ---------------------------------------------------------------------------
+# Mutation probes.
+#
+# A green suite proves nothing until you have watched it go red. This script
+# breaks one guard at a time, rebuilds, runs the tests, and checks that the test
+# which is supposed to catch it actually fails. Then it restores the file.
+#
+# Run from Git Bash:   cd gtavi-addon && sh cmake/mutation-probe.sh
+# Exit 0 only when every probe was caught.
+# ---------------------------------------------------------------------------
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+PASS=0
+FAIL=0
+
+probe() {
+    name="$1"; file="$2"; from="$3"; to="$4"; expect="$5"
+
+    cp "$file" "$file.probe-backup" || { echo "SKIP $name (cannot back up $file)"; return; }
+
+    python - "$file" "$from" "$to" <<'PY'
+import sys
+path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
+data = open(path, encoding="utf-8").read()
+if old not in data:
+    sys.exit(3)
+open(path, "w", encoding="utf-8").write(data.replace(old, new, 1))
+PY
+    if [ $? -ne 0 ]; then
+        mv "$file.probe-backup" "$file"
+        echo "SKIP    $name (pattern not found - probe is stale)"
+        FAIL=$((FAIL + 1))
+        return
+    fi
+
+    output=$(cmd //c "cmake\\test.bat" 2>&1)
+    if printf '%s' "$output" | grep -q "^FAIL $expect"; then
+        echo "CAUGHT  $name  ->  $expect"
+        PASS=$((PASS + 1))
+    else
+        echo "MISSED  $name  ->  $expect stayed green"
+        printf '%s\n' "$output" | grep -E "^FAIL |tests passed" | head -4
+        FAIL=$((FAIL + 1))
+    fi
+
+    # mv restores the content but keeps the backup's mtime, which is older than
+    # the object ninja built from the mutated source. Ninja then treats the
+    # object as fresh and skips the rebuild, so the mutation outlives the probe.
+    # touch() forces the next build to recompile.
+    mv "$file.probe-backup" "$file" && touch "$file"
+}
+
+echo "== phase 0 probes =="
+
+probe "master-off does not clear the other switches" \
+      src/features/restoration.cpp \
+      "        for (int i = 0; i < static_cast<int>(Switch::_Count); ++i) state_.switches[i] = false;" \
+      "        ;" \
+      "MasterOff_ClearsEverySwitchAndStopsModules"
+
+probe "master gate removed from BlockReason" \
+      src/features/restoration.cpp \
+      '    if (!state_.master) return "master switch is off";' \
+      '    if (false) return "master switch is off";' \
+      "BlockReason_MasterOffIsTheFirstReason"
+
+# No probe for "master off performs no native work": the gate is enforced twice,
+# by the scheduler (Restoration::SlowTick) and again by each module's own
+# enabled_ check. Removing either one alone is not observable, which is the
+# point of the redundancy. A mutation would have to remove both to be caught.
+
+
+probe "event payload size check removed" \
+      src/addon_core.cpp \
+      "    if (event->data == nullptr || event->data_size < sizeof(KeroEntitySpawnedV1)) return;" \
+      "    if (event->data == nullptr) return;" \
+      "Event_UndersizedPayloadIsRefused"
+
+echo
+echo "== phase 1 probes =="
+
+probe "car theft forgets its per-handle latch" \
+      src/features/car_theft.cpp \
+      "    if (handle == last_handle_) return;" \
+      "    ;" \
+      "Theft_117_UnlocksDisablesAlarmPacifies_ThenLatchesPerHandle"
+
+probe "car theft no longer rejects the player's own vehicle" \
+      src/features/car_theft.cpp \
+      "    if (handle == v->PlayerVehicle()) {" \
+      "    if (false) {" \
+      "Theft_OwnVehicleIsNeverATheftTarget"
+
+probe "car theft stops checking for an Online session" \
+      src/features/car_theft.cpp \
+      "    if (p->IsOnlineSession()) return false;" \
+      "    if (false) return false;" \
+      "Theft_118_OnlineSession_PerformsZeroAdapterCalls"
+
+probe "wanted timer ignores that police can see you" \
+      src/features/wanted.cpp \
+      "    if (p->ArePoliceSpottingPlayer()) {" \
+      "    if (false) {" \
+      "Wanted_120_CooldownClearsStarsAndHeat_AndSpottedResetsTimer"
+
+probe "bribe stops charging the wallet" \
+      src/features/wanted.cpp \
+      "    if (bribe_cost_ > 0) {" \
+      "    if (false) {" \
+      "Wanted_123_BribeInsufficientFundsRejected"
+
+probe "interior retry window never expires while armed" \
+      src/features/arsenal.cpp \
+      "        if (in_interior && retries_remaining_ > 0) --retries_remaining_;" \
+      "        ;" \
+      "Arsenal_97_RetryWindowExpiresWhileArmed"
+
+probe "pocket arsenal stops deduplicating" \
+      src/features/arsenal.cpp \
+      "        if (duplicate) continue;" \
+      "        if (false) continue;" \
+      "Arsenal_11_GrantDedupesSkipsUnarmedAndKeepsTheHeldWeapon"
+
+probe "arsenal restores even a weapon the player no longer owns" \
+      src/features/arsenal.cpp \
+      "        if (w->HasWeapon(last_equipped_)) {" \
+      "        if (true) {" \
+      "Arsenal_07_ConfiscatedWeaponIsNotRestoredOrReGranted"
+
+probe "slow tick throttle ignores the restore interval" \
+      src/features/arsenal.cpp \
+      "    return due;" \
+      "    return true;" \
+      "Arsenal_08_SlowTickRespectsTheThrottle"
+
+echo
+echo "== phase 2/3 probes =="
+
+probe "garage buy stops checking for Online"       src/features/garage.cpp       "    if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, \"Blocked in an Online session.\");"       "    if (false) return Fail(OpStatus::BlockedInOnline, \"x\");"       "Garage_143_OnlineBlocksEveryGarageOperation"
+
+probe "garage keeps the record when the ledger write fails"       src/features/garage.cpp       "        --record_count_;  // roll back the just-added record"       "        ;"       "Garage_BuyPersistFailureRefundsAndRollsBack"
+
+probe "storing deletes the entity instead of releasing it"       src/features/garage.cpp       "    v->MarkNoLongerNeeded(previous_handle);"       "    v->DeleteEntity(previous_handle);"       "Garage_144_StoreRequiresProximityThenReleasesTheEntity"
+
+probe "duplicate garage slot is accepted on load"       src/features/garage.cpp       "            for (int q = 0; q < record_n; ++q) {"       "            for (int q = record_n; q < record_n; ++q) {"       "Garage_DuplicateSlotOnDiskIsRejected"
+
+probe "two Out records are accepted on load"       src/features/garage.cpp       "    if (out_count > 1) return false;"       "    if (false) return false;"       "Garage_MultipleOutRecordsOnDiskAreRejected"
+
+probe "a ledger with an invalid state word is accepted"       src/features/garage.cpp       "            if (!ParseState(parts[3], &r.state)) return false;"       "            if (false) return false;"       "Garage_150_CorruptLedgerRefusesLoadAndBlocksEveryOperation"
+
+probe "insurance fee loses its 500 floor"       src/features/garage.cpp       "    return fee < kMinInsuranceFee ? kMinInsuranceFee : fee;"       "    return fee;"       "Garage_InsuranceFeeIsTenPercentFlooredAtFiveHundred"
+
+probe "blackjack pays a natural at even money"       src/features/blackjack.cpp       "        const int winnings = stake_ + (stake_ * 3) / 2;"       "        const int winnings = stake_ + stake_;"       "Blackjack_BlackjackPaysThreeToTwo"
+
+probe "blackjack does not return a pushed stake"       src/features/blackjack.cpp       '    if (economy != nullptr) economy->Credit(stake_, "BlackjackPush");'       '    ;'       "Blackjack_PushReturnsTheStake"
+
+probe "stocks allow selling shares you do not hold"       src/features/stocks.cpp       "    if (tickers_[i].holdings < quantity) {"       "    if (false) {"       "Stocks_CannotSellMoreThanHeld"
+
+# No probe for the stock price floor: (price * swing) / 100 truncates toward
+# zero, so a delta can be 0 but never negative. The `next < 1` guard cannot fire
+# with integer maths; it is kept for a future float rewrite, and the positivity
+# test covers the property rather than the guard.
+
+echo
+echo "== wiring probes =="
+# Six probes, all written and run 2026-12-12, each green before its change.
+# (a) and (b) attack the seam itself; (c)-(e) attack the call sites; (f) attacks
+# the disk-recovery path. Each names the one test it must turn red.
+
+probe "Build hands back the unwired persistence" \
+      src/wiring.cpp \
+      "    base.persistence = &persistence_;" \
+      "    ;" \
+      "Wiring_InstallsRealPersistenceAndWallet"
+
+probe "Build nulls the economy even with a data folder" \
+      src/wiring.cpp \
+      "    base.economy = &wallet_;" \
+      "    base.economy = nullptr;" \
+      "Wiring_InstallsRealPersistenceAndWallet"
+
+probe "car theft loses its saved switch value" \
+      src/kerosene/pages.cpp \
+      "    api.SetSaved(h.toggle_car_theft, true);" \
+      "    ;" \
+      "Init_SavesAllFourSwitchValues"
+
+probe "arsenal rows are never badged" \
+      src/kerosene/pages.cpp \
+      "        api.SetBadge(h.toggle_arsenal, KEROSENE_BADGE_NA);" \
+      "        ;" \
+      "Init_BadgesRowsTheEngineCannotSupport"
+
+probe "the vehicle badge becomes unconditional" \
+      src/kerosene/pages.cpp \
+      "        !context->restoration->services().vehicle->SupportsSpawn()) {" \
+      "        true) {" \
+      "Init_LeavesSupportedRowsUnbadged"
+
+probe "reads stop retrying the backup" \
+      src/kerosene/persistence.cpp \
+      "    return ReadOneFile(backup, out, bytes, read);" \
+      "    return false;" \
+      "Persistence_ReadFallsBackToTheBackup"
+
+echo
+echo "probes caught: $PASS, missed: $FAIL"
+[ "$FAIL" -eq 0 ] || exit 1

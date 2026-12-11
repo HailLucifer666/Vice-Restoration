@@ -1,0 +1,67 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// Mod Wallet — the money every Restoration feature spends.
+//
+// The C# overhaul kept a wallet ledger separate from story cash, and that is
+// exactly right here: GTA VI gives us no confirmed native to read or move the
+// player's money, and we should not be guessing at one. So the wallet is ours:
+// a balance in the addon's own data folder, with a persisted transaction path
+// that rolls back if the write fails.
+//
+// This is a ports::IEconomyService, so the garage, blackjack and stocks talk to
+// it exactly as they talked to the C# service.
+//
+// Invariants:
+//   * TrySpend never leaves the balance debited without a durable write,
+//   * Credit never reports success without one either,
+//   * a negative amount is refused, not normalised.
+// ---------------------------------------------------------------------------
+
+#include <cstddef>
+
+#include "ports/services.h"
+
+namespace gta6::features {
+
+class Wallet final : public ports::IEconomyService {
+public:
+    static constexpr const char* kFileName = "wallet.dat";
+    static constexpr int kMaxTopUp = 10000000;  // a sanity ceiling, not a game limit
+
+    Wallet() = default;
+
+    // Not owned. Must outlive the wallet.
+    void SetPersistence(ports::IPersistence* persistence) { store_ = persistence; }
+    bool persistence_available() const { return store_ != nullptr; }
+
+    int Balance() const { return balance_; }
+    int TotalSpent() const { return total_spent_; }
+    int TotalEarned() const { return total_earned_; }
+    bool corrupt() const { return corrupt_; }
+
+    // ---- ports::IEconomyService -------------------------------------------
+    int Cash() override { return balance_; }
+    bool TrySpend(int amount, const char* reason) override;
+    void Credit(int amount, const char* reason) override;
+
+    // ---- wallet management -------------------------------------------------
+    // Adds money and persists. Returns false only when the write failed, in
+    // which case the balance is unchanged.
+    bool AddFunds(int amount);
+    // Sets the balance outright (menu "reset"), persisted.
+    bool SetBalance(int amount);
+
+    bool Save();
+    // Returns false on a missing file (a fresh wallet, balance 0) or an
+    // unreadable one, which sets corrupt_ so nothing overwrites it.
+    bool Load();
+
+private:
+    ports::IPersistence* store_ = nullptr;
+    int balance_ = 0;
+    int total_spent_ = 0;
+    int total_earned_ = 0;
+    bool corrupt_ = false;
+};
+
+}  // namespace gta6::features
