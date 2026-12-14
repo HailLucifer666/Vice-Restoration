@@ -41,7 +41,7 @@ enum class LoadOutcome : int {
 inline const char* LoadOutcomeName(LoadOutcome outcome) {
     switch (outcome) {
         case LoadOutcome::Unavailable: return "unavailable (no save folder)";
-        case LoadOutcome::Fresh: return "fresh (no ledger yet)";
+        case LoadOutcome::Fresh: return "fresh";
         case LoadOutcome::Loaded: return "loaded";
         case LoadOutcome::Recovered: return "recovered from backup";
         case LoadOutcome::Blocked: return "BLOCKED";
@@ -118,6 +118,9 @@ public:
     static constexpr int kMaxRecords = 64;
     static constexpr int kMaxGarages = 8;
     static constexpr int kMaxListings = 64;
+    // Must equal data::kMaxSlots: a CSV row the parser accepts and this refuses
+    // would register nothing and blame the row.
+    static constexpr int kMaxGarageSlots = 20;
 
     explicit GarageLedger(ports::Services services) : services_(services) {}
 
@@ -203,8 +206,12 @@ private:
     // The purchase intent closes the crash window between the wallet debit and
     // the ledger commit. Idempotent by construction: it is deleted only when
     // the thing it describes is on disk.
+    // Two-phase on purpose: PENDING is written before the debit, DEBITED only
+    // after TrySpend returned true. Replay refunds DEBITED records only, so a
+    // crash before the debit (or a failed spend whose delete failed) cannot
+    // create money.
     bool WritePurchaseIntent(const char* op, const char* item, const char* garage_id, int slot,
-                             int price);
+                             int price, const char* state);
     void ReplayPurchaseIntent();
     bool SaveRejected(const char (*rejected)[96], int rejected_count);
     ports::RefundResult RefundDebit(int amount, const char* reason);

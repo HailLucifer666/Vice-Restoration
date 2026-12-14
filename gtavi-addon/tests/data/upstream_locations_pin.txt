@@ -2,6 +2,8 @@
 # Source: Kerosene's locations.txt — "GTA VI Landmarks Data", gtadb.org
 # contributors (map.gtadb.org), via Kerosene, CC BY 4.0. Changes: three rows
 # selected and paired with stable ledger ids in the mod's CSV.
+# Snapshot: installed locations.txt SHA-256
+# e522c91b1dcfad41f8a5bf358ed011f378d6dfc12cf9811d56bb9da9d7138eb0 (2026-12-15).
 # Format: source_id|x|y|name
 L2423|-1680.1|-695.5|Banner Parking Garage
 L2731|906.3|661.1|Vercetti Estate

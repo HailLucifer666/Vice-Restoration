@@ -205,11 +205,11 @@ probe "the vehicle badge becomes unconditional" \
       "    if (true) {" \
       "Init_LeavesSupportedRowsUnbadged"
 
-probe "reads stop retrying the backup" \
-      src/kerosene/persistence.cpp \
-      "    return ReadOneFile(backup, out, bytes, read);" \
-      "    return false;" \
-      "Persistence_ReadFallsBackToTheBackup"
+probe "the ledger stops retrying the parse-failure backup" \
+      src/features/garage.cpp \
+      "    if (!from_backup) {" \
+      "    if (false) {" \
+      "Garage_RecoversFromATruncatedPrimary"
 
 echo
 echo "== model catalogue probes =="
@@ -295,17 +295,82 @@ probe "the bike flag keeps the engine's guess" \
       "            is_bike = false;" \
       "Garage_SaveTakesTheBikeFlagFromTheTableNotTheEngine"
 
-probe "the catalogue ignores the loaded table" \
+probe "the catalogue is never installed" \
       src/features/restoration.cpp \
-      "                if (entry != nullptr && std::strcmp(entry->category, pick.category) == 0) {" \
-      "                if (false) {" \
-      "Catalogue_UsesRealModelsWhenTheTableLoads"
+      "    const data::VehicleCatalogue* catalogue = services_.catalogue;" \
+      "    const data::VehicleCatalogue* catalogue = nullptr;" \
+      "Catalogue_ListingsComeFromThePriceFileNotTheModelTable"
 
 probe "the call row runs on the menu fiber again" \
       src/kerosene/pages.cpp \
       "    if (c->api->PostJob(\"Delivering the personal vehicle\", &CallVehicleJob, user) != KEROSENE_OK) {" \
       "    if (true) {" \
       "Row_CallVehicleDeliversThroughAJob"
+
+# ---------------------------------------------------------------------------
+# Leonida first-launch probes, written and run 2026-12-15. Each kills a guard
+# added by that stack; the named test must go red.
+# ---------------------------------------------------------------------------
+
+probe "startup never restores the ledger" \
+      src/addon_core.cpp \
+      "    const features::LoadOutcome load = restoration_->Restore();" \
+      "    const features::LoadOutcome load = features::LoadOutcome::Fresh;" \
+      "Init_RestoresPaidGarageAndCar"
+
+probe "proximity always applies the vertical distance" \
+      src/features/garage.cpp \
+      "        const float vertical = garages_[i].height_known ? dz * dz : 0.0f;" \
+      "        const float vertical = dz * dz;" \
+      "Proximity_UsesHeightOnlyWhenTheDataMeasuredIt"
+
+probe "delivery skips the model-table gate" \
+      src/features/garage.cpp \
+      "    if (!ModelKnown(*services_.catalog, chosen->model_id)) {" \
+      "    if (false) {" \
+      "Delivery_UnknownModelInTheLedgerRefusesBeforeSpawn"
+
+probe "an unknown garage id fails the whole load" \
+      src/features/garage.cpp \
+      "            if (!found) quarantine(line, len);" \
+      "            if (!found) return false;" \
+      "Garage_UnknownGarageIdIsQuarantinedNotFatal"
+
+probe "the node heading is discarded" \
+      src/features/garage.cpp \
+      "    if (!v->SpawnPersonalVehicle(chosen->model_id, spawn, &handle) || handle <= 0) {" \
+      "    spawn.heading = 0.0f; if (!v->SpawnPersonalVehicle(chosen->model_id, spawn, &handle) || handle <= 0) {" \
+      "RoadSpawn_CarriesTheNodeHeadingIntoTheSpawnCall"
+
+probe "the road probe has no maximum distance" \
+      src/game/road_probe.h \
+      "    if (distance > max_distance) return refuse(\"road node is too far from the player\");" \
+      "    // probe: no maximum" \
+      "RoadProbe_AcceptsOnlyTheTenToFortyMetreBand"
+
+probe "refund ignores its write result" \
+      src/features/wallet.cpp \
+      "        return ports::RefundResult::WalletWriteFailed;" \
+      "        return ports::RefundResult::Refunded;" \
+      "Intent_RefundWriteFailureBlocksBuyingAndKeepsTheIntent"
+
+probe "clock does not wrap negative hours" \
+      src/features/clock.cpp \
+      "    if (wrapped < 0.0) wrapped += 24.0;  // -0.5 h is 23:30, not yesterday" \
+      "    // probe: no wrap" \
+      "Clock_ToClockMinutesWrapsAndFloors"
+
+probe "a PENDING intent is refunded" \
+      src/features/garage.cpp \
+      "    if (std::strcmp(state, \"DEBITED\") != 0) {" \
+      "    if (false) {" \
+      "Intent_PendingWithoutADebitIsDroppedNotRefunded"
+
+probe "wallet recovery keeps the poison primary" \
+      src/features/wallet.cpp \
+      "            if (from_backup) store_->Remove(kFileName);" \
+      "            if (false) store_->Remove(kFileName);" \
+      "Wallet_ZeroBytePrimaryRecoversAndDropsThePoisonFile"
 
 echo
 echo "probes caught: $PASS, missed: $FAIL"

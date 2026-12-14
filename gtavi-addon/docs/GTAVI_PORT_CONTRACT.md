@@ -165,6 +165,10 @@ mod. The bundled `tests/data/upstream_locations_pin.txt` records the three
 upstream rows, and a test compares the CSV against it (and against the installed
 file when `GTAVI_KEROSENE_LOCATIONS` is set).
 
+Snapshot the pin was taken from, verified 2026-12-15: installed
+`locations.txt` SHA-256
+`e522c91b1dcfad41f8a5bf358ed011f378d6dfc12cf9811d56bb9da9d7138eb0`.
+
 **Vehicle model keys are read from Kerosene's own list at init** (Phase C,
 2026-12-12). `mods\Kerosene\vehicles.txt` is found two levels up from the
 addon's data folder (`mods\Kerosene\addons\<id>\`), parsed once, and exposed to

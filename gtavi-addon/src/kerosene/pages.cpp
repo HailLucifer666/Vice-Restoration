@@ -368,7 +368,8 @@ void TopUp(void* user, int amount) {
     if (after == before) {
         // Credit is silent on failure by design; surfacing it here is what stops
         // a failed write looking like a successful top-up.
-        std::snprintf(text, sizeof text, "Top-up failed: wallet could not be saved.");
+        std::snprintf(text, sizeof text,
+                      "Top-up failed: wallet is corrupt or would exceed its limit.");
     } else {
         std::snprintf(text, sizeof text, "Wallet: $%d", after);
     }
@@ -516,7 +517,8 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
     }
 
     h.action_call_vehicle = api.AddAction(h.root, labels::kCallVehicle,
-                                          "The mechanic delivers the selected stored car nearby.",
+                                          "The mechanic delivers the first stored car in one of "
+                                          "your garages. The Buy Vehicle list does not choose it.",
                                           &OnCallVehicle, context);
     h.action_store_vehicle =
         api.AddAction(h.root, labels::kStoreVehicle, "Store the personal vehicle at a garage you own.",

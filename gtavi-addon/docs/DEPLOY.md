@@ -26,10 +26,19 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
 ## Install or update the addon
 
 1. Close the game, or leave it open — see step 3.
-2. Copy the built file over the old one:
+2. Stage, then install with the script (it copies the ASI **and** both CSVs and
+   verifies the three SHA-256s):
+   ```bat
+   cmake\deploy.bat
+   cmake\deploy.bat --install "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp" --yes
+   ```
+   A manual copy needs all three files:
    ```bat
    copy /Y build\dist\GTAVI-Restoration.asi "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\"
+   copy /Y data\leonida\locations.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Keroseneddons\com.classicgta.gtavi-restoration\"
+   copy /Y data\leonida\catalogue.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Keroseneddons\com.classicgta.gtavi-restoration\"
    ```
+   The ASI alone starts, but the garage and shop are disabled without the CSVs.
 3. In game, press **Insert**. ViceHook reloads every plugin, ours included. You
    do not have to restart the game while iterating.
 
@@ -67,12 +76,12 @@ verified staging tree.
 - Open the menu with **F4**. (Under Larp the menu is F4, not F5 — Larp owns
   F5 to F10. Insert is the plugin reload, not the menu.)
 - Go to **Addons** and select **Restoration**.
-- The page has an About section with a live Status row, a Switches section with
-  the master gate and three feature switches, and a Tools section with a
-  self-test.
+- The page has About, Switches, Actions, World, Garages, Blackjack, Stocks,
+  Mod Wallet and Diagnostics sections.
 - Press **Self-test** to get a corner message and a `ViceHook.log` line listing
-  which game seams are wired. In Phase 0 it reports `ports 0/7` — correct, not a
-  bug.
+  which game seams are wired. It reports `ports 6/8`: player, vehicle, world,
+  notify, persistence and economy are wired; weapon and blip are not (see the
+  blocked table above).
 
 ## Confirm it loaded
 
@@ -80,10 +89,16 @@ Look for these lines in `Larp\mods\ViceHook.log` (next to `ViceHook.dll`):
 
 ```
 addon ...: loaded, 1 page(s)          <- Kerosene accepted the addon
-restoration: ViceHook 0.3.2, game build ...
+restoration: data folder ...; wallet loaded
+restoration: property data ...: 3 locations; garages enabled
+restoration: catalogue ...: 12 models for sale (...)
+restoration: garage ledger fresh (ok); owned 0, stored 0, rejected 0
 restoration: started, 1 page, 3 subscription(s), events on
-restoration: self-test: ports 0/7 wired ...
 ```
+
+A line saying `garages disabled` or `property data ... cannot open` means the two
+CSVs did not reach the addon folder; copy them with `cmake\deploy.bat`, not the
+ASI alone.
 
 If the addon is missing from the Addons page, the log says why — Kerosene
 documents each message in `docs/ADDONS.md`. The three that matter:

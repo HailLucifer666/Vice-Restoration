@@ -314,15 +314,26 @@ struct VehicleImpl final : ports::IVehicleService {
         const bool by_key = model_id[0] == '0' && (model_id[1] == 'x' || model_id[1] == 'X');
         const ports::ModelEntry* entry =
             by_key ? g_catalog->FindByKey(key) : g_catalog->Find(model_id);
-        if (entry == nullptr || entry->key != key) {
+        if (entry == nullptr) {
             LogOnce("restoration: delivery refused: the model is not in Kerosene's vehicles.txt");
             return false;
         }
+        if (by_key && entry->key != key) {
+            LogOnce("restoration: delivery refused: the stored key does not match the table");
+            return false;
+        }
+        // For a name, the table's key is authoritative: an explicit third-column
+        // override need not equal MurmurHash3(name), and re-deriving it here made
+        // such a car buyable but undeliverable.
+        key = entry->key;
 
         // This runs on Kerosene's worker fiber (the delivery is posted as a job),
         // which is the only place waiting is allowed. Kerosene's own spawn button
         // documents the same requirement.
         if (!WaitForModel(key)) {
+            // Every exit after REQUEST_MODEL must release the request, or the
+            // engine keeps a model loaded for a car that never spawned.
+            vh::invoke<void>(kSetModelNoLongerNeeded, key);
             LogOnce("restoration: delivery refused: the model did not report loaded within 5 s");
             return false;
         }

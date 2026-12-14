@@ -19,8 +19,8 @@ reason rather than half-working, and both are recorded in the contract.
 | What | State |
 |---|---|
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 151 tests, 2054 checks |
-| Mutation probes proving the suite can fail | 42 scripted + 27 manual slice probes, all caught |
+| Headless test suite | 160 tests, 2114 checks |
+| Mutation probes proving the suite can fail | 52 scripted probes, all caught; 17 one-off probes recorded in test comments |
 | Kerosene page | 41 rows across 9 sections, 2 lists |
 | Car Theft | wired to real natives |
 | Wanted + Pay 'n' Spray | wired; decay clears only (no setter exists) |
@@ -100,9 +100,10 @@ Two consequences worth knowing:
 
 ## Deploy
 
-See [`docs/DEPLOY.md`](docs/DEPLOY.md). Short version: copy
-`build\dist\GTAVI-Restoration.asi` into the game's `Larp\mods` folder next to
-`Kerosene.asi`, then press **Insert** in game.
+See [`docs/DEPLOY.md`](docs/DEPLOY.md). Short version: run
+`cmake\deploy.bat`, then `cmake\deploy.bat --install "<Larp>" --yes`. It copies
+the ASI **and** `locations.csv`/`catalogue.csv` and verifies their hashes; the
+ASI alone leaves the garage and shop disabled. Then press **Insert** in game.
 
 ## Licences
 

@@ -23,6 +23,7 @@ set "STAGE=%ROOT%\build\stage"
 set "INSTALL_ROOT="
 set "CONFIRM="
 set "SELF_TEST="
+set "ALLOW_STALE="
 
 :parse
 if "%~1"=="" goto dispatch
@@ -32,6 +33,7 @@ if /I "%~1"=="--asi" (set "ASI=%~2" & shift & shift & goto parse)
 if /I "%~1"=="--data" (set "SRC_DATA=%~2" & shift & shift & goto parse)
 if /I "%~1"=="--yes" (set "CONFIRM=1" & shift & goto parse)
 if /I "%~1"=="--self-test" (set "SELF_TEST=1" & shift & goto parse)
+if /I "%~1"=="--allow-stale" (set "ALLOW_STALE=1" & shift & goto parse)
 echo [FAIL] unknown argument: %~1
 exit /b 2
 
@@ -67,6 +69,30 @@ if not exist "%SRC_DATA%\catalogue.csv" (
     exit /b 1
 )
 
+if not defined ALLOW_STALE (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "if ((Get-Item -LiteralPath '%ASI%').LastWriteTimeUtc -lt (Get-ChildItem -LiteralPath '%ROOT%\src','%ROOT%\data' -Recurse -File | Measure-Object LastWriteTimeUtc -Maximum).Maximum) { exit 1 }"
+    if errorlevel 1 (
+        echo [FAIL] the ASI is older than the source; run cmake\build.bat first
+        exit /b 1
+    )
+)
+
+rem Hash the SOURCES before copying. A manifest built from the destination
+rem proves only that the destination did not change between two reads; these
+rem values prove the copy matches what was meant to ship.
+call :hash "%ASI%"
+if errorlevel 1 exit /b 1
+set "S_ASI=!HASH!"
+call :hash "%SRC_DATA%\locations.csv"
+if errorlevel 1 exit /b 1
+set "S_LOC=!HASH!"
+call :hash "%SRC_DATA%\catalogue.csv"
+if errorlevel 1 exit /b 1
+set "S_CAT=!HASH!"
+set "H_ASI=!S_ASI!"
+set "H_LOC=!S_LOC!"
+set "H_CAT=!S_CAT!"
+
 if not exist "%TARGET%\Kerosene\addons\%ADDON_ID%" mkdir "%TARGET%\Kerosene\addons\%ADDON_ID%"
 if not exist "%TARGET%\Kerosene\addons\%ADDON_ID%" (
     echo [FAIL] cannot create %TARGET%
@@ -86,19 +112,9 @@ copy /Y "%SRC_DATA%\catalogue.csv" "%TARGET%\Kerosene\addons\%ADDON_ID%\catalogu
     exit /b 1
 )
 
-call :hash "%TARGET%\GTAVI-Restoration.asi"
-if errorlevel 1 exit /b 1
-set "H_ASI=!HASH!"
-call :hash "%TARGET%\Kerosene\addons\%ADDON_ID%\locations.csv"
-if errorlevel 1 exit /b 1
-set "H_LOC=!HASH!"
-call :hash "%TARGET%\Kerosene\addons\%ADDON_ID%\catalogue.csv"
-if errorlevel 1 exit /b 1
-set "H_CAT=!HASH!"
-
-echo !H_ASI! *GTAVI-Restoration.asi>"%TARGET%\manifest.txt"
-echo !H_LOC! *Kerosene\addons\%ADDON_ID%\locations.csv>>"%TARGET%\manifest.txt"
-echo !H_CAT! *Kerosene\addons\%ADDON_ID%\catalogue.csv>>"%TARGET%\manifest.txt"
+echo !S_ASI! *GTAVI-Restoration.asi>"%TARGET%\manifest.txt"
+echo !S_LOC! *Kerosene\addons\%ADDON_ID%\locations.csv>>"%TARGET%\manifest.txt"
+echo !S_CAT! *Kerosene\addons\%ADDON_ID%\catalogue.csv>>"%TARGET%\manifest.txt"
 
 call :verify "%TARGET%"
 if errorlevel 1 (
@@ -143,6 +159,12 @@ if not exist "%DEST%\Kerosene\addons\%ADDON_ID%" mkdir "%DEST%\Kerosene\addons\%
 if not exist "%BAK%\Kerosene\addons\%ADDON_ID%" mkdir "%BAK%\Kerosene\addons\%ADDON_ID%"
 
 rem Record what was there, so a failed copy can be undone exactly.
+set "NEW_ASI=0"
+set "NEW_LOC=0"
+set "NEW_CAT=0"
+if not exist "%DEST%\GTAVI-Restoration.asi" set "NEW_ASI=1"
+if not exist "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" set "NEW_LOC=1"
+if not exist "%DEST%\Kerosene\addons\%ADDON_ID%\catalogue.csv" set "NEW_CAT=1"
 if exist "%DEST%\GTAVI-Restoration.asi" copy /Y "%DEST%\GTAVI-Restoration.asi" "%BAK%\" >nul
 if exist "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" copy /Y "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" "%BAK%\Kerosene\addons\%ADDON_ID%\" >nul
 if exist "%DEST%\Kerosene\addons\%ADDON_ID%\catalogue.csv" copy /Y "%DEST%\Kerosene\addons\%ADDON_ID%\catalogue.csv" "%BAK%\Kerosene\addons\%ADDON_ID%\" >nul
@@ -169,13 +191,19 @@ exit /b 0
 
 :install_failed
 echo [FAIL] install failed; restoring the previous payload
-if exist "%BAK%\GTAVI-Restoration.asi" (
+if "!NEW_ASI!"=="1" (
+    del /f /q "%DEST%\GTAVI-Restoration.asi" 2>nul
+) else if exist "%BAK%\GTAVI-Restoration.asi" (
     copy /Y "%BAK%\GTAVI-Restoration.asi" "%DEST%\" >nul
 )
-if exist "%BAK%\Kerosene\addons\%ADDON_ID%\locations.csv" (
+if "!NEW_LOC!"=="1" (
+    del /f /q "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" 2>nul
+) else if exist "%BAK%\Kerosene\addons\%ADDON_ID%\locations.csv" (
     copy /Y "%BAK%\Kerosene\addons\%ADDON_ID%\locations.csv" "%DEST%\Kerosene\addons\%ADDON_ID%\" >nul
 )
-if exist "%BAK%\Kerosene\addons\%ADDON_ID%\catalogue.csv" (
+if "!NEW_CAT!"=="1" (
+    del /f /q "%DEST%\Kerosene\addons\%ADDON_ID%\catalogue.csv" 2>nul
+) else if exist "%BAK%\Kerosene\addons\%ADDON_ID%\catalogue.csv" (
     copy /Y "%BAK%\Kerosene\addons\%ADDON_ID%\catalogue.csv" "%DEST%\Kerosene\addons\%ADDON_ID%\" >nul
 )
 exit /b 1
@@ -194,6 +222,7 @@ echo SENTINEL>"%TESTROOT%\stage\Kerosene\addons\%ADDON_ID%\garage.dat"
 set "ASI_SAVED=%ASI%"
 set "STAGE_SAVED=%STAGE%"
 set "STAGE=%TESTROOT%\stage"
+set "ALLOW_STALE=1"
 
 call :stage "%STAGE%"
 if errorlevel 1 (
@@ -220,6 +249,35 @@ if not errorlevel 1 (
 call :stage "%STAGE%"
 if errorlevel 1 (
     echo [FAIL] selftest: restage after tamper failed
+    goto selftest_end
+)
+
+rem A manifest of nonsense must fail: this proves :verify is not comparing the
+rem destination with itself.
+echo 0000000000000000000000000000000000000000000000000000000000000000 *GTAVI-Restoration.asi>"%STAGE%\manifest.txt"
+call :verify "%STAGE%"
+if not errorlevel 1 (
+    echo [FAIL] selftest: a wrong manifest verified
+    goto selftest_end
+)
+call :stage "%STAGE%"
+if errorlevel 1 (
+    echo [FAIL] selftest: restage after wrong manifest failed
+    goto selftest_end
+)
+
+rem Install rollback: a directory where the ASI must go forces the copy to fail
+rem after both CSVs are in place. Rollback must remove the files it created and
+rem leave the blocking directory alone.
+set "DEST=%TESTROOT%\install-dest"
+mkdir "%DEST%\GTAVI-Restoration.asi" 2>nul
+call :install "%DEST%"
+if not errorlevel 1 (
+    echo [FAIL] selftest: install reported success with a blocked ASI path
+    goto selftest_end
+)
+if exist "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" (
+    echo [FAIL] selftest: failed install left a newly created CSV behind
     goto selftest_end
 )
 

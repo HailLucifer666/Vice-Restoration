@@ -54,6 +54,20 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
     char data_path[400];
     std::snprintf(data_path, sizeof data_path, "%slocations.csv", dir);
     const int locations = leonida_.LoadFile(data_path);
+    // The page promises three permanent keys. A table missing one would sell a
+    // partial set and quarantine the missing row out of an existing save, so it
+    // is refused as a whole rather than silently reduced.
+    if (leonida_.valid()) {
+        const char* const permanent[] = {"garage.port_gellhorn", "safehouse.leonida_keys",
+                                         "garage.grassrivers"};
+        for (const char* id : permanent) {
+            if (leonida_.Find(id) == nullptr) {
+                leonida_.Clear("property data is missing one of the three permanent ids");
+                break;
+            }
+        }
+    }
+    const int valid_locations = leonida_.valid() ? locations : 0;
     base.leonida = &leonida_;
 
     char catalogue_path[400];
@@ -69,16 +83,16 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
                                     : (loaded ? "loaded" : "fresh (no wallet.dat yet)"));
     k.Log(KEROSENE_LOG_INFO, line);
 
-    if (locations > 0) {
+    if (valid_locations > 0) {
         std::snprintf(line, sizeof line,
                       "restoration: property data %s: %d locations; garages enabled", data_path,
-                      locations);
+                      valid_locations);
     } else {
         std::snprintf(line, sizeof line,
                       "restoration: property data %s: %s; garages disabled", data_path,
                       leonida_.Error());
     }
-    k.Log(locations > 0 ? KEROSENE_LOG_INFO : KEROSENE_LOG_ERROR, line);
+    k.Log(valid_locations > 0 ? KEROSENE_LOG_INFO : KEROSENE_LOG_ERROR, line);
 
     if (listings > 0) {
         std::snprintf(line, sizeof line, "restoration: catalogue %s: %d models for sale (%d skipped%s%s)",

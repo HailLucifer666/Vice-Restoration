@@ -35,6 +35,8 @@ struct LocationRow {
 class LeonidaData {
 public:
     static constexpr int kMaxLocations = 8;
+    // Must equal GarageLedger::kMaxGarageSlots; both read the same rows.
+    static constexpr int kMaxSlots = 20;
     static constexpr std::size_t kMaxFileBytes = 64 * 1024;
 
     // Returns the number of rows loaded; 0 on any error, with reason() set.

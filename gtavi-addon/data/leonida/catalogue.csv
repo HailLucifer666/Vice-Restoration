@@ -4,6 +4,10 @@
 # category: Standard | Supercar | Sports | Motorcycle | Classic. Motorcycle
 #   marks the bike split used by slots and insurance.
 # Prices are illustrative for this mod, not game economy values.
+# Chosen from the installed vehicles.txt for recognisable models: six Classic,
+# four Sports, two Motorcycle. The plan's first list named models that also
+# exist; this set replaced it for spread across the kinds the shop exposes.
+# Standard and Supercar have no rows, which disables nothing.
 model,name,category,price
 futo,Futo,Classic,9000
 sultan,Sultan,Sports,35000

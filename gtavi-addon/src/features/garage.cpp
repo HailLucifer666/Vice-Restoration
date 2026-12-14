@@ -132,7 +132,7 @@ bool GarageLedger::RegisterGarage(const char* content_id, const char* name, floa
                                   bool height_known) {
     if (content_id == nullptr || content_id[0] == '\0') return false;
     if (name == nullptr || name[0] == '\0') return false;
-    if (radius <= 0.0f || slots < 1 || slots > 20 || price < 0) return false;
+    if (radius <= 0.0f || slots < 1 || slots > kMaxGarageSlots || price < 0) return false;
     if (garage_count_ >= kMaxGarages) return false;
     // Unlike the C# engine (which allowed it), a duplicate id here is a bug:
     // two garages with one id would share slots and corrupt the ledger.
@@ -332,7 +332,7 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
 
     // Record what is about to happen before the debit. A crash between the two
     // writes is then a refund at next launch, not a silent loss.
-    if (!WritePurchaseIntent("GARAGE", content_id, "", -1, g->price)) {
+    if (!WritePurchaseIntent("GARAGE", content_id, "", -1, g->price, "PENDING")) {
         return Fail(OpStatus::PersistenceFailed,
                     "Could not record the purchase; nothing was charged.");
     }
@@ -340,6 +340,17 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
         if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
         return Fail(OpStatus::PersistenceFailed,
                     "Wallet could not be saved; the garage was not bought.");
+    }
+    if (!WritePurchaseIntent("GARAGE", content_id, "", -1, g->price, "DEBITED")) {
+        const ports::RefundResult undo = RefundDebit(g->price, "RefundGarage");
+        if (undo == ports::RefundResult::Refunded) {
+            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
+            return Fail(OpStatus::PersistenceFailed,
+                        "Could not record the debit; the charge was refunded.");
+        }
+        purchases_blocked_ = true;
+        return Fail(OpStatus::PersistenceFailed,
+                    "Could not record the debit and the refund failed; buying is blocked.");
     }
 
     // owned is a live flag on the definition; find the mutable one.
@@ -430,7 +441,7 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
 
     // Garage, slot and model are the identity the replay will look for.
     if (!WritePurchaseIntent("VEHICLE", listing->model_id, target->content_id, slot,
-                             listing->price)) {
+                             listing->price, "PENDING")) {
         return Fail(OpStatus::PersistenceFailed,
                     "Could not record the purchase; nothing was charged.");
     }
@@ -438,6 +449,18 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
         if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
         return Fail(OpStatus::PersistenceFailed,
                     "Wallet could not be saved; the vehicle was not bought.");
+    }
+    if (!WritePurchaseIntent("VEHICLE", listing->model_id, target->content_id, slot,
+                             listing->price, "DEBITED")) {
+        const ports::RefundResult undo = RefundDebit(listing->price, "RefundVehicle");
+        if (undo == ports::RefundResult::Refunded) {
+            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
+            return Fail(OpStatus::PersistenceFailed,
+                        "Could not record the debit; the charge was refunded.");
+        }
+        purchases_blocked_ = true;
+        return Fail(OpStatus::PersistenceFailed,
+                    "Could not record the debit and the refund failed; buying is blocked.");
     }
 
     Record* record = AddRecord();
@@ -743,8 +766,12 @@ OpResult GarageLedger::TryPayInsuranceClaim() {
     record->state = VehicleState::Stored;
     if (!SaveState()) {
         record->state = VehicleState::Destroyed;
-        economy->Credit(fee, "RefundClaim");
-        return Fail(OpStatus::PersistenceFailed, "Save failed; claim fee refunded.");
+        const ports::RefundResult refund = RefundDebit(fee, "RefundClaim");
+        if (refund == ports::RefundResult::Refunded) {
+            return Fail(OpStatus::PersistenceFailed, "Save failed; claim fee refunded.");
+        }
+        return Fail(OpStatus::PersistenceFailed,
+                    "Save failed and the claim fee could not be refunded; the car stays destroyed.");
     }
 
     OpResult ok;
@@ -869,6 +896,10 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes, char (*rejected)[9
         while (i < bytes && (text[i] == '\n' || text[i] == '\r')) ++i;
     }
 
+    // Hit the line cap with bytes still unread: refuse rather than parse a
+    // prefix and call the rest of the file corrupt.
+    if (i < bytes) return false;
+
     if (line_count < 3) return false;
     // Schema 2 is the format before quarantine existed; it is identical on
     // disk, so an older save loads rather than reading as corrupt.
@@ -942,9 +973,11 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes, char (*rejected)[9
             int part = 0;
             std::size_t cursor = 4;
             std::size_t field = 0;
-            for (; cursor <= len && part < 6; ++cursor) {
+            for (; cursor <= len; ++cursor) {
                 const char c = (cursor < len) ? line[cursor] : '|';
                 if (c == '|') {
+                    // A seventh field is a corrupt line, not a trailing extra.
+                    if (part >= 6) return false;
                     if (field >= sizeof parts[0] - 1) return false;
                     parts[part][field] = '\0';
                     ++part;
@@ -975,6 +1008,7 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes, char (*rejected)[9
             for (const char* s = parts[1]; *s != '\0'; ++s) {
                 if (*s < '0' || *s > '9') return false;
                 slot = slot * 10 + (*s - '0');
+                if (slot > 99) return false;  // bounded before it can overflow
             }
             if (slot < 0 || slot >= g->slots) return false;
             r.slot = slot;
@@ -1040,14 +1074,16 @@ ports::RefundResult GarageLedger::RefundDebit(int amount, const char* reason) {
 }
 
 bool GarageLedger::WritePurchaseIntent(const char* op, const char* item, const char* garage_id,
-                                       int slot, int price) {
+                                       int slot, int price, const char* state) {
     ports::IPersistence* store = services_.persistence;
     if (store == nullptr || op == nullptr || item == nullptr) return false;
 
     char text[256];
     const int n = std::snprintf(text, sizeof text,
-                                "PURCHASE_SCHEMA=1\nOP=%s\nITEM=%s\nGARAGE=%s\nSLOT=%d\nPRICE=%d\n",
-                                op, item, garage_id != nullptr ? garage_id : "", slot, price);
+                                "PURCHASE_SCHEMA=1\nSTATE=%s\nOP=%s\nITEM=%s\nGARAGE=%s\nSLOT=%d\n"
+                                "PRICE=%d\n",
+                                state != nullptr ? state : "PENDING", op, item,
+                                garage_id != nullptr ? garage_id : "", slot, price);
     if (n <= 0 || static_cast<std::size_t>(n) >= sizeof text) return false;
     return store->Write(kIntentFileName, text, static_cast<std::size_t>(n));
 }
@@ -1064,8 +1100,12 @@ void GarageLedger::ReplayPurchaseIntent() {
         read == 0) {
         return;
     }
+    // A .bak is a previous version of some intent, never the current one. Only
+    // the primary may authorise a refund.
+    if (from_backup) return;
     text[read] = '\0';
 
+    char state[16] = {};
     char op[16] = {};
     char item[48] = {};
     char garage_id[48] = {};
@@ -1089,6 +1129,7 @@ void GarageLedger::ReplayPurchaseIntent() {
             std::memcpy(out, value, take);
             out[take] = '\0';
         };
+        copy_value("STATE=", state, sizeof state);
         copy_value("OP=", op, sizeof op);
         copy_value("ITEM=", item, sizeof item);
         copy_value("GARAGE=", garage_id, sizeof garage_id);
@@ -1096,6 +1137,12 @@ void GarageLedger::ReplayPurchaseIntent() {
         if (value_after("PRICE=") != nullptr) price = std::atoi(value_after("PRICE="));
 
         cursor = line_end != nullptr ? line_end + 1 : nullptr;
+    }
+
+    // PENDING means the debit never landed. Delete the record; refund nothing.
+    if (std::strcmp(state, "DEBITED") != 0) {
+        store->Remove(kIntentFileName);
+        return;
     }
 
     bool completed = false;

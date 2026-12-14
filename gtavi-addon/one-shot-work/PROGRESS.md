@@ -83,14 +83,14 @@ checkpoint.
 ## Leonida first-launch candidate — 2026-12-15
 
 Baseline 2026-12-14: 106/106 tests (1655 checks), `main @ 4c37190`, branch
-`leonida/0-harness`. Candidate: branch `leonida/5-candidate` @ `65ffd7d`,
-**151/151 tests (2054 checks)**, `cmake\deploy.bat --self-test` PASS.
+`leonida/0-harness`. Candidate: branch `leonida/7-review-fixes`,
+**160/160 tests (2114 checks)**, `cmake\deploy.bat --self-test` PASS.
 
 Artefacts (staged, never installed into the game folder):
 
 | File | SHA-256 |
 | --- | --- |
-| `GTAVI-Restoration.asi` | `ab5d901f4c91a2c7792150b2588365f66317087d6034192b33da1d62070f02ec` |
+| `GTAVI-Restoration.asi` | `d50dc9384be517a4c7e1f3005afb3491f0b6ff507f101d4a1b3de36661dfdad8` |
 | `locations.csv` | `1b2875387e60bf25ba7392fdbbf0dd37ac619a8d898e1fb28383202f74fcb314` |
 | `catalogue.csv` | `528bb0ee30e7dd7969a74f28d46cbb64ff9e86980f7ae62db8d97cac58ae92fe` |
 

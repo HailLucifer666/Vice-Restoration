@@ -84,10 +84,12 @@ struct Economy final : gta6::ports::IEconomyService {
     gta6::ports::RefundResult Refund(int amount, const char*) override {
         ++refund_calls;
         if (amount <= 0) return gta6::ports::RefundResult::Refused;
+        if (fail_refund) return gta6::ports::RefundResult::WalletWriteFailed;
         cash += amount;
         return gta6::ports::RefundResult::Refunded;
     }
     int refund_calls = 0;
+    bool fail_refund = false;
 };
 
 }  // namespace
@@ -224,8 +226,9 @@ std::string PrepareDataDir(const std::string& root) {
 // and the model table, and only then Instance::Init runs. `root` is passed in
 // so a restart test can build a second rig over the first one's files.
 struct WiredRig {
-    explicit WiredRig(const std::string& root) {
-        const std::string dir = PrepareDataDir(root);
+    explicit WiredRig(const std::string& root, bool prepare_data = true) {
+        const std::string dir = prepare_data ? PrepareDataDir(root)
+                                             : root + "\\addons\\com.classicgta.gtavi-restoration\\";
         kerosene.data_dir = dir;
 
         // Production hands Build a services struct with the three data slots
@@ -1265,6 +1268,7 @@ TEST(Leonida_RejectsMalformedRows) {
         {"garage.bad,T1,X,0,0,ground,0,4,30000", "radius"},
         {"garage.bad,T1,X,0,0,ground,40,0,30000", "slots"},
         {"garage.bad,T1,X,0,0,ground,40,4,0", "price"},
+        {"garage.bad,T1,X,0,0,ground,40,21,1", "slots"},
         {" garage.bad,T1,X,0,0,ground,40,4,30000", "whitespace"},
         {"garage.bad,T1, X,0,0,ground,40,4,30000", "whitespace"},
     };
@@ -1928,6 +1932,32 @@ TEST(NativeGaps_CountsOnlyTheGapsThatExist) {
     CHECK(header.find("IS_CUTSCENE_ACTIVE") == std::string::npos);
 }
 
+TEST(Wiring_RejectsAPropertyTableMissingAPermanentId) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("wiring_partial");
+    const std::string dir = PrepareDataDir(root);
+    WriteFixtureFile(dir + "locations.csv",
+                     "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
+                     "garage.port_gellhorn,L2423,Banner Parking Garage,-1680.1,-695.5,ground,40,6,30000\n");
+
+    fake::FakeKerosene kerosene;
+    kerosene.data_dir = dir;
+    fake::World world;
+    world.services.economy = nullptr;
+    world.services.persistence = nullptr;
+    world.services.catalog = nullptr;
+    world.services.leonida = nullptr;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services built = wiring.Build(&kerosene.api, world.services);
+    CHECK(built.leonida == &wiring.leonida());
+    CHECK(!wiring.leonida().valid());
+    CHECK(std::strstr(wiring.leonida().Error(), "permanent") != nullptr);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 // ---- startup restore -------------------------------------------------------
 // Probes, run 2026-12-14. Each mutation was diffed to prove it applied, then
 // the suite was run, then the file was restored:
@@ -2165,8 +2195,8 @@ TEST(Intent_CrashBetweenDebitAndLedgerIsRefundedOnce) {
     LedgerRig rig;
     CHECK(rig.wallet.TrySpend(30000, "BuyGarage"));  // debit landed; ledger never did
     rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
-        "PURCHASE_SCHEMA=1\nOP=GARAGE\nITEM=garage.port_gellhorn\nGARAGE=\nSLOT=-1\n"
-        "PRICE=30000\n";
+        "PURCHASE_SCHEMA=1\nSTATE=DEBITED\nOP=GARAGE\nITEM=garage.port_gellhorn\n"
+        "GARAGE=\nSLOT=-1\nPRICE=30000\n";
 
     auto first = rig.MakeLedger();
     CHECK_EQ(first->LoadState(), gta6::features::LoadOutcome::Fresh);
@@ -2187,8 +2217,8 @@ TEST(Intent_CompletedPurchaseIsDeletedNotRefunded) {
         "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
         "RECORD_COUNT=2\nEND_OF_FILE\n";
     rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
-        "PURCHASE_SCHEMA=1\nOP=GARAGE\nITEM=garage.port_gellhorn\nGARAGE=\nSLOT=-1\n"
-        "PRICE=30000\n";
+        "PURCHASE_SCHEMA=1\nSTATE=DEBITED\nOP=GARAGE\nITEM=garage.port_gellhorn\n"
+        "GARAGE=\nSLOT=-1\nPRICE=30000\n";
 
     auto ledger = rig.MakeLedger();
     CHECK_EQ(ledger->LoadState(), gta6::features::LoadOutcome::Loaded);
@@ -2201,8 +2231,8 @@ TEST(Intent_RefundWriteFailureBlocksBuyingAndKeepsTheIntent) {
     LedgerRig rig;
     CHECK(rig.wallet.TrySpend(30000, "BuyGarage"));
     rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
-        "PURCHASE_SCHEMA=1\nOP=GARAGE\nITEM=garage.port_gellhorn\nGARAGE=\nSLOT=-1\n"
-        "PRICE=30000\n";
+        "PURCHASE_SCHEMA=1\nSTATE=DEBITED\nOP=GARAGE\nITEM=garage.port_gellhorn\n"
+        "GARAGE=\nSLOT=-1\nPRICE=30000\n";
     rig.store.fail_write_name = gta6::features::Wallet::kFileName;
 
     auto first = rig.MakeLedger();
@@ -2222,6 +2252,137 @@ TEST(Intent_RefundWriteFailureBlocksBuyingAndKeepsTheIntent) {
     CHECK_EQ(rig.wallet.Balance(), 1000000);
     CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
           rig.store.files.end());
+}
+
+TEST(Intent_PendingWithoutADebitIsDroppedNotRefunded) {
+    // The intent is written before the debit. If the wallet write never landed,
+    // the record says PENDING and the next launch must delete it, not credit.
+    LedgerRig rig;
+    rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
+        "PURCHASE_SCHEMA=1\nSTATE=PENDING\nOP=GARAGE\nITEM=garage.port_gellhorn\n"
+        "GARAGE=\nSLOT=-1\nPRICE=30000\n";
+
+    auto ledger = rig.MakeLedger();
+    CHECK_EQ(ledger->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
+          rig.store.files.end());
+}
+
+TEST(Intent_FailedSpendWithAnUndelatableIntentIsNotRefunded) {
+    LedgerRig rig;
+    rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
+        "PURCHASE_SCHEMA=1\nSTATE=PENDING\nOP=GARAGE\nITEM=garage.port_gellhorn\n"
+        "GARAGE=\nSLOT=-1\nPRICE=30000\n";
+    rig.store.fail_remove = true;
+
+    auto ledger = rig.MakeLedger();
+    CHECK_EQ(ledger->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);  // no debit, so no refund
+}
+
+TEST(Intent_StaleBackupIsNeverReplayed) {
+    // .bak is a previous version of some intent. Only the primary may authorise
+    // a refund, or a stale record returns money twice.
+    LedgerRig rig;
+    rig.store.files[std::string(gta6::features::GarageLedger::kIntentFileName) + ".bak"] =
+        "PURCHASE_SCHEMA=1\nSTATE=DEBITED\nOP=GARAGE\nITEM=garage.port_gellhorn\n"
+        "GARAGE=\nSLOT=-1\nPRICE=30000\n";
+
+    auto ledger = rig.MakeLedger();
+    CHECK_EQ(ledger->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+}
+
+TEST(Wallet_ZeroBytePrimaryRecoversAndDropsThePoisonFile) {
+    fake::Persistence store;
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    CHECK(wallet.AddFunds(1000));
+    CHECK(wallet.AddFunds(500));  // .bak holds the 1000 state
+    store.files["wallet.dat"] = "";
+
+    gta6::features::Wallet loaded;
+    loaded.SetPersistence(&store);
+    CHECK(loaded.Load());
+    CHECK_EQ(loaded.Balance(), 1000);
+    // The zero-byte primary must be gone, or the next write rotates it over
+    // the .bak that just recovered the balance.
+    CHECK(store.files.find("wallet.dat") == store.files.end());
+    CHECK(store.files.find("wallet.dat.bak") != store.files.end());
+
+    CHECK(loaded.AddFunds(1));
+    const auto bak = store.files.find("wallet.dat.bak");
+    CHECK(bak != store.files.end());
+    if (bak != store.files.end()) {
+        CHECK(bak->second.find("BALANCE=1000") != std::string::npos);
+    }
+}
+
+TEST(Wallet_RefusesABalanceItsOwnParserWouldReject) {
+    fake::Persistence store;
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    CHECK(wallet.SetBalance(99000000));
+    CHECK(wallet.AddFunds(1000000));  // exactly the ceiling: allowed
+    CHECK_EQ(wallet.Balance(), 100000000);
+    CHECK(!wallet.AddFunds(1));        // one over: refused, not written
+    wallet.Credit(1, "TopUp");         // same ceiling on the menu top-up path
+    CHECK_EQ(wallet.Balance(), 100000000);
+
+    gta6::features::Wallet reloaded;
+    reloaded.SetPersistence(&store);
+    CHECK(reloaded.Load());  // the writer never produced a file the reader rejects
+    CHECK_EQ(reloaded.Balance(), 100000000);
+}
+
+TEST(Call_DeliversTheFirstStoredCarAndTheRowSaysSo) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("cheetah").ok());  // listing 0
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());   // listing 1
+
+    // The player selects the second list entry; Call still delivers the first
+    // stored record, and the row now says exactly that.
+    const fake::ItemRecord* list = rig.kerosene.FindMutable(gta6::kerosene::labels::kBuyVehicle);
+    CHECK(list != nullptr);
+    if (list != nullptr && list->int_fn != nullptr) list->int_fn(list->user, 1);
+    const fake::ItemRecord* call = rig.kerosene.Find(gta6::kerosene::labels::kCallVehicle);
+    CHECK(call != nullptr);
+    if (call != nullptr) {
+        CHECK(call->description.find("first stored car") != std::string::npos);
+    }
+
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+    const auto* first = rig.node().garage().RecordAt(0);
+    const auto* second = rig.node().garage().RecordAt(1);
+    CHECK(first != nullptr && second != nullptr);
+    if (first != nullptr && second != nullptr) {
+        CHECK_STR(first->model_id, "cheetah");
+        CHECK_EQ(first->state, gta6::features::VehicleState::Out);
+        CHECK_STR(second->model_id, "sultan");
+        CHECK_EQ(second->state, gta6::features::VehicleState::Stored);
+    }
+}
+
+TEST(Money_ClaimRefundFailureIsReported) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+    rig.world.vehicle.alive = false;
+    rig.node().garage().SlowTick(1000);
+    CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
+
+    // The debit lands, the ledger write fails, and the refund write fails too.
+    rig.world.persistence.fail_write_name = gta6::features::GarageLedger::kFileName;
+    rig.economy.fail_refund = true;
+    const auto result = rig.node().garage().TryPayInsuranceClaim();
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(std::strstr(result.message, "could not be refunded") != nullptr);
+    CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
 }
 
 TEST(Garage_SlowTickDoesNotLetMemoryAndDiskDiverge) {
@@ -2250,6 +2411,54 @@ TEST(Garage_SlowTickDoesNotLetMemoryAndDiskDiverge) {
     if (rig.node().garage().RecordAt(0) != nullptr) {
         CHECK_EQ(rig.node().garage().RecordAt(0)->state, gta6::features::VehicleState::Stored);
     }
+}
+
+TEST(Init_RestoresTheShippedBannerAndFutoAtSixtyOneThousand) {
+    // The release arithmetic, over the files that ship: $100,000 - Banner
+    // $30,000 - Futo $9,000 = $61,000, before and after a full restart.
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("wired_release");
+    const std::string dir = PrepareDataDir(root);
+    std::error_code ec;
+    fs::copy_file(std::string(GTAVI_SOURCE_DIR) + "\\data\\leonida\\locations.csv",
+                  dir + "locations.csv", fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+    fs::copy_file(std::string(GTAVI_SOURCE_DIR) + "\\data\\leonida\\catalogue.csv",
+                  dir + "catalogue.csv", fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+    WriteFixtureFile(root + "\\vehicles.txt",
+                     "Coupes & Sedans|futo\nSuper|cheetah\nSports|sultan\n"
+                     "Motorcycles & Bicycles|bati\nCoupes & Sedans|tailgater\n");
+
+    {
+        WiredRig first(root, false);
+        CHECK(first.wiring.wallet().AddFunds(100000));
+        first.kerosene.Press("Buy Banner Parking Garage ($30,000)");
+        CHECK(first.node().garage().IsGarageOwned("garage.port_gellhorn"));
+
+        int futo_index = -1;
+        for (int i = 0; i < first.node().garage().ListingCount(); ++i) {
+            const gta6::features::Listing* listing = first.node().garage().ListingAt(i);
+            if (listing != nullptr && std::strcmp(listing->model_id, "futo") == 0) futo_index = i;
+        }
+        CHECK(futo_index >= 0);
+        fake::ItemRecord* list = first.kerosene.FindMutable(gta6::kerosene::labels::kBuyVehicle);
+        CHECK(list != nullptr);
+        if (list != nullptr && list->int_fn != nullptr && futo_index >= 0) {
+            list->int_fn(list->user, futo_index);
+        }
+        CHECK_EQ(first.wiring.wallet().Balance(), 61000);
+    }
+
+    WiredRig second(root, false);
+    CHECK_EQ(second.wiring.wallet().Balance(), 61000);
+    CHECK(second.node().garage().IsGarageOwned("garage.port_gellhorn"));
+    CHECK_EQ(second.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+    const auto* record = second.node().garage().RecordAt(0);
+    CHECK(record != nullptr);
+    if (record != nullptr) CHECK_STR(record->model_id, "futo");
+
+    fs::remove_all(root, ec);
 }
 
 TEST(LoadState_DoesNotCharge_OnHandCopiedFiles) {

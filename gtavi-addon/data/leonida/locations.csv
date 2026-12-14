@@ -5,6 +5,8 @@
 #   via Kerosene's locations.txt, CC BY 4.0.
 #   Changes: filtered to three rows, stable ledger ids added, radii, slot
 #   counts and prices chosen for this mod. Prices are illustrative.
+#   Snapshot: installed locations.txt SHA-256
+#   e522c91b1dcfad41f8a5bf358ed011f378d6dfc12cf9811d56bb9da9d7138eb0 (2026-12-15).
 # z_source=ground: Kerosene stores z=0 meaning "find the ground", so no
 #   measured height exists and proximity must use horizontal distance only.
 id,source_id,name,x,y,z_source,radius_m,slots,price

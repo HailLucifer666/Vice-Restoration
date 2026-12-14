@@ -31,6 +31,9 @@ bool Wallet::TrySpend(int amount, const char* /*reason*/) {
 
 void Wallet::Credit(int amount, const char* /*reason*/) {
     if (corrupt_ || amount <= 0) return;
+    // The writer must never accept a balance the reader rejects: above this
+    // ceiling the file saves and the next launch latches the wallet corrupt.
+    if (balance_ > kMaxBalance - amount) return;
 
     const int previous_balance = balance_;
     const int previous_earned = total_earned_;
@@ -67,6 +70,7 @@ ports::RefundResult Wallet::Refund(int amount, const char* /*reason*/) {
 
 bool Wallet::AddFunds(int amount) {
     if (corrupt_ || amount <= 0 || amount > kMaxTopUp) return false;
+    if (balance_ > kMaxBalance - amount) return false;
     const int previous = balance_;
     balance_ += amount;
     if (!Save()) {
@@ -77,7 +81,7 @@ bool Wallet::AddFunds(int amount) {
 }
 
 bool Wallet::SetBalance(int amount) {
-    if (corrupt_ || amount < 0) return false;
+    if (corrupt_ || amount < 0 || amount > kMaxBalance) return false;
     const int previous = balance_;
     balance_ = amount;
     if (!Save()) {
@@ -147,7 +151,13 @@ bool Wallet::Load() {
     }
     if (status == ports::ReadStatus::Ok && read > 0) {
         text[read] = '\0';
-        if (ParseBytes(text, read)) return true;
+        if (ParseBytes(text, read)) {
+            // Recovered from .bak because the primary was missing, zero-byte or
+            // too large. Remove the poison primary, or the next write rotates it
+            // over the backup that just saved the balance.
+            if (from_backup) store_->Remove(kFileName);
+            return true;
+        }
     }
 
     // A truncated write can leave a valid-looking prefix whose tail is gone, so

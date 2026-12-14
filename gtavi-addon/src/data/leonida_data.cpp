@@ -182,8 +182,9 @@ bool LeonidaData::ParseRow(const char* line, std::size_t length, int line_number
         SetError(file, line_number, "radius must be in (0, 200]");
         return false;
     }
-    if (!ParseInt(field_start[7], field_len[7], &row.slots) || row.slots < 1 || row.slots > 32) {
-        SetError(file, line_number, "slots must be 1..32");
+    if (!ParseInt(field_start[7], field_len[7], &row.slots) || row.slots < 1 ||
+        row.slots > kMaxSlots) {
+        SetError(file, line_number, "slots must be 1..20");
         return false;
     }
     if (!ParseInt(field_start[8], field_len[8], &row.price) || row.price < 1 ||
