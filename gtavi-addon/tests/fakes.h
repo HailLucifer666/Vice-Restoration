@@ -15,10 +15,21 @@
 #include <string>
 #include <vector>
 
+#include "data/leonida_data.h"
 #include "data/model_catalog.h"
 #include "ports/services.h"
 
 namespace fake {
+
+// The property table the logic rigs use. Same ids and coordinates the old
+// hardcoded SeedCatalogue used, so existing behaviour tests keep their meaning
+// while production reads the CSV instead. Numeric z = a measured height.
+inline constexpr const char* kFixtureLocations =
+    "# fixture property table (tests)\n"
+    "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
+    "garage.port_gellhorn,T1,Port Gellhorn Garage,100,-200,30,40,6,30000\n"
+    "safehouse.leonida_keys,T2,Leonida Keys Safehouse,-800,1200,10,40,4,150000\n"
+    "garage.grassrivers,T3,Grassrivers Garage,400,900,25,40,4,34900\n";
 
 struct Player final : gta6::ports::IPlayerService {
     bool ready = true;
@@ -288,6 +299,7 @@ struct World {
     // catalogue, which keeps the existing tests reading the same model ids
     // while the delivery path is live. Tests for "no data" empty it.
     gta6::data::ModelCatalog catalog;
+    gta6::data::LeonidaData leonida;
     gta6::ports::Services services;
 
     World() {
@@ -297,6 +309,7 @@ struct World {
             "Sports|sultan\n"
             "Motorcycles & Bicycles|bati\n"
             "Coupes & Sedans|tailgater\n");
+        leonida.LoadText(kFixtureLocations);
 
         services.player = &player;
         services.vehicle = &vehicle;
@@ -307,6 +320,7 @@ struct World {
         services.persistence = &persistence;
         services.notify = &notify;
         services.catalog = &catalog;
+        services.leonida = &leonida;
         services.capabilities.player = true;
         services.capabilities.vehicle = true;
         services.capabilities.weapon = true;

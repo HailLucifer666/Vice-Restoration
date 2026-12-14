@@ -24,6 +24,13 @@ struct ItemRecord {
     ItemKind kind = ItemKind::Action;
     std::string label;
     std::string description;
+    // The pointers Kerosene was actually handed. The copies above keep the text
+    // readable; these keep the ownership question answerable. A page that keeps
+    // its labels in a file-static buffer shows different text here as soon as a
+    // second instance is built.
+    const char* raw_label = nullptr;
+    const char* const* raw_options = nullptr;
+    uint32_t raw_option_count = 0;
     void* user = nullptr;
 
     KeroActionFn action = nullptr;

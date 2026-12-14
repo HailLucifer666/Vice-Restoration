@@ -70,6 +70,9 @@ enum class OpStatus : int {
     NotInVehicle = 17,
     AlreadyTracked = 18,
     UnknownGarage = 19,
+    // The property table is missing or malformed. Distinct from UnknownGarage:
+    // this is "the addon has no data", not "that id is not one of ours".
+    LocationDataMissing = 20,
 };
 
 struct OpResult {
@@ -88,6 +91,9 @@ struct GarageDef {
     int slots = 4;
     bool owned = false;
     int price = 0;
+    // False when the data says z=0 means "find the ground". The vertical
+    // distance is then unknown, and applying it would reject valid parking.
+    bool height_known = true;
 };
 
 struct Listing {
@@ -118,7 +124,7 @@ public:
     // ---- registration ------------------------------------------------------
     // Returns false (and registers nothing) on an invalid or duplicate id.
     bool RegisterGarage(const char* content_id, const char* name, float x, float y, float z,
-                        float radius, int slots, int price);
+                        float radius, int slots, int price, bool height_known = true);
     bool RegisterVehicleModel(const char* model_id, const char* name, int price, Category category);
     int GarageCount() const { return garage_count_; }
     const GarageDef* GarageAt(int index) const;

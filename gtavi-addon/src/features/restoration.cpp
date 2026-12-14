@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "data/leonida_data.h"
+
 namespace gta6::features {
 namespace {
 void CopyTruncated(char* out, std::size_t capacity, const char* text) {
@@ -30,15 +32,25 @@ Restoration::Restoration(ports::Services services)
 }
 
 void Restoration::SeedCatalogue() {
-    // Garages: coordinates are placeholders on the Leonida map. Replace when the
-    // real district geometry is authored; the ledger does not care about the
-    // numbers, only that a store succeeds inside a radius.
-    garage_.RegisterGarage("garage.port_gellhorn", "Port Gellhorn Garage", 100.0f, -200.0f, 30.0f,
-                           40.0f, 6, 30000);
-    garage_.RegisterGarage("safehouse.leonida_keys", "Leonida Keys Safehouse", -800.0f, 1200.0f,
-                           10.0f, 40.0f, 4, 150000);
-    garage_.RegisterGarage("garage.grassrivers", "Grassrivers Garage", 400.0f, 900.0f, 25.0f,
-                           40.0f, 4, 34900);
+    // Properties come from the bundled CSV. Zero registered means the table is
+    // missing or invalid, and the garage then refuses every operation with this
+    // reason instead of falling back to the invented placeholders this code
+    // used to register.
+    const data::LeonidaData* locations = services_.leonida;
+    if (locations == nullptr) {
+        CopyTruncated(data_error_, sizeof data_error_, "property data not installed");
+    } else if (!locations->valid()) {
+        CopyTruncated(data_error_, sizeof data_error_, locations->Error());
+    } else {
+        for (int i = 0; i < locations->Count(); ++i) {
+            const data::LocationRow* row = locations->At(i);
+            if (row == nullptr) continue;
+            if (!garage_.RegisterGarage(row->id, row->name, row->x, row->y, row->z, row->radius,
+                                        row->slots, row->price, row->height_known)) {
+                CopyTruncated(data_error_, sizeof data_error_, "a property row was rejected");
+            }
+        }
+    }
 
     // Vehicle catalogue. With Kerosene's vehicles.txt loaded, one real model per
     // game category the ledger has a kind for: the first entry of that category

@@ -16,6 +16,21 @@ namespace gta6::kerosene {
 struct PageContext {
     features::Restoration* restoration = nullptr;
     const Api* api = nullptr;
+
+    // Kerosene may hold label and option pointers across frames, so the page
+    // owns every string it hands over. This struct is owned by Instance, so
+    // TearDown clears them; nothing here may outlive its instance. The old code
+    // used file-static arrays, which two instances overwrote for each other.
+    char garage_labels[features::GarageLedger::kMaxGarages][96] = {};
+    struct GarageButton {
+        PageContext* page = nullptr;
+        int index = -1;
+    };
+    GarageButton garage_buttons[features::GarageLedger::kMaxGarages] = {};
+    const char* vehicle_options[features::GarageLedger::kMaxListings] = {};
+    uint32_t vehicle_count = 0;
+    const char* ticker_options[features::Stocks::kMaxTickers] = {};
+    uint32_t ticker_count = 0;
 };
 
 // Handles for the rows we may want to change later.
@@ -29,9 +44,7 @@ struct PageHandles {
     KeroItem action_grant_arsenal = 0;
     KeroItem action_bribe = 0;
     KeroItem info_garage = 0;
-    KeroItem action_buy_g1 = 0;
-    KeroItem action_buy_g2 = 0;
-    KeroItem action_buy_g3 = 0;
+    KeroItem action_buy_garage[features::GarageLedger::kMaxGarages] = {};
     KeroItem list_vehicle = 0;
     KeroItem action_call_vehicle = 0;
     KeroItem action_store_vehicle = 0;
@@ -71,9 +84,6 @@ inline constexpr const char* kBribe = "Pay 'n' Spray Bribe ($500)";
 
 inline constexpr const char* kSectionGarage = "Garages";
 inline constexpr const char* kGarageStatus = "Garage Status";
-inline constexpr const char* kBuyGaragePortGellhorn = "Buy Port Gellhorn Garage ($30,000)";
-inline constexpr const char* kBuyGarageKeys = "Buy Leonida Keys Safehouse ($150,000)";
-inline constexpr const char* kBuyGarageGrassrivers = "Buy Grassrivers Garage ($34,900)";
 inline constexpr const char* kBuyVehicle = "Buy Vehicle";
 inline constexpr const char* kCallVehicle = "Call Personal Vehicle";
 inline constexpr const char* kStoreVehicle = "Store Personal Vehicle";

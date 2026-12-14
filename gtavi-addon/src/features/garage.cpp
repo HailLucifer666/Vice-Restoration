@@ -118,7 +118,8 @@ bool ParseOwner(const char* text, Owner* out) {
 // ---- registration ----------------------------------------------------------
 
 bool GarageLedger::RegisterGarage(const char* content_id, const char* name, float x, float y,
-                                  float z, float radius, int slots, int price) {
+                                  float z, float radius, int slots, int price,
+                                  bool height_known) {
     if (content_id == nullptr || content_id[0] == '\0') return false;
     if (name == nullptr || name[0] == '\0') return false;
     if (radius <= 0.0f || slots < 1 || slots > 20 || price < 0) return false;
@@ -137,6 +138,7 @@ bool GarageLedger::RegisterGarage(const char* content_id, const char* name, floa
     g.slots = slots;
     g.price = price;
     g.owned = false;
+    g.height_known = height_known;
     return true;
 }
 
@@ -298,6 +300,10 @@ int GarageLedger::PendingClaimFee() const {
 OpResult GarageLedger::TryBuyGarage(const char* content_id) {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
+    if (garage_count_ == 0) {
+        return Fail(OpStatus::LocationDataMissing,
+                    "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
+    }
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
     if (purchases_blocked_) {
         return Fail(OpStatus::PersistenceFailed,
@@ -363,6 +369,10 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
 OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
+    if (garage_count_ == 0) {
+        return Fail(OpStatus::LocationDataMissing,
+                    "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
+    }
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
     if (purchases_blocked_) {
         return Fail(OpStatus::PersistenceFailed,
@@ -452,6 +462,10 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
 OpResult GarageLedger::TrySaveCurrentVehicleToGarage() {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
+    if (garage_count_ == 0) {
+        return Fail(OpStatus::LocationDataMissing,
+                    "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
+    }
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
 
     ports::IVehicleService* v = services_.vehicle;
@@ -528,6 +542,10 @@ OpResult GarageLedger::TrySaveCurrentVehicleToGarage() {
 OpResult GarageLedger::TryCallPersonalVehicle() {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
+    if (garage_count_ == 0) {
+        return Fail(OpStatus::LocationDataMissing,
+                    "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
+    }
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
 
     if (Record* existing = FindOutRecord()) {
@@ -603,6 +621,10 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
 OpResult GarageLedger::TryStoreActiveVehicle() {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
+    if (garage_count_ == 0) {
+        return Fail(OpStatus::LocationDataMissing,
+                    "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
+    }
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
 
     Record* record = FindOutRecord();
@@ -629,7 +651,11 @@ OpResult GarageLedger::TryStoreActiveVehicle() {
         const float dy = y - garages_[i].y;
         const float dz = z - garages_[i].z;
         const float r = garages_[i].radius;
-        if (dx * dx + dy * dy + dz * dz <= r * r) {
+        // Horizontal always. Vertical only when the data measured it: the
+        // source's z=0 means "find the ground", and treating that as a height
+        // rejects a car parked on a slope above the marker.
+        const float vertical = garages_[i].height_known ? dz * dz : 0.0f;
+        if (dx * dx + dy * dy + vertical <= r * r) {
             near = &garages_[i];
             break;
         }
@@ -666,6 +692,10 @@ OpResult GarageLedger::TryStoreActiveVehicle() {
 OpResult GarageLedger::TryPayInsuranceClaim() {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
+    if (garage_count_ == 0) {
+        return Fail(OpStatus::LocationDataMissing,
+                    "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
+    }
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
 
     Record* record = FindDestroyedForViewer();

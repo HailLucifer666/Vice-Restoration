@@ -9,7 +9,9 @@
 // Run:  cmake\test.bat
 // ---------------------------------------------------------------------------
 
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -207,6 +209,7 @@ std::string PrepareDataDir(const std::string& root) {
     const std::string dir = root + "\\addons\\com.classicgta.gtavi-restoration\\";
     fs::create_directories(dir, ec);
     WriteFixtureFile(root + "\\vehicles.txt", kFixtureVehicles);
+    WriteFixtureFile(dir + "locations.csv", fake::kFixtureLocations);
     return dir;
 }
 
@@ -1165,6 +1168,375 @@ TEST(Garage_148_ClaimWithInsufficientFundsChangesNothing) {
     CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
 }
 
+// ---- locations and properties ----------------------------------------------
+// Probes, run 2026-12-14, each diff-verified before the red was trusted:
+//   (a) id whitespace loop scans the name instead          -> Leonida_RejectsMalformedRows
+//   (b) the garage_count_==0 refusal is removed            -> Garage_RefusesWithAReasonWhenLocationDataIsMissing
+//   (c) page labels/options move back to file statics      -> Page_LabelsAndOptionsBelongToTheirInstance
+//   (d) proximity always applies the vertical distance     -> Proximity_UsesHeightOnlyWhenTheDataMeasuredIt
+//   (e) one CSV x drifts from the upstream pin             -> Leonida_LoadsTheBundledCsv + Leonida_PinnedRowsMatchTheUpstreamFile
+//   (f) Wiring stops installing the table                  -> Wiring_InstallsTheLocationTable + 3 more
+
+constexpr const char* kCsvHeader = "id,source_id,name,x,y,z_source,radius_m,slots,price\n";
+
+TEST(Leonida_LoadsTheBundledCsv) {
+    gta6::data::LeonidaData data;
+    const std::string path = std::string(GTAVI_SOURCE_DIR) + "\\data\\leonida\\locations.csv";
+    CHECK_EQ(data.LoadFile(path.c_str()), 3);
+    CHECK(data.valid());
+    if (!data.valid()) return;
+
+    const auto* banner = data.Find("garage.port_gellhorn");
+    CHECK(banner != nullptr);
+    if (banner != nullptr) {
+        CHECK_STR(banner->source_id, "L2423");
+        CHECK_STR(banner->name, "Banner Parking Garage");
+        CHECK(std::fabs(banner->x - -1680.1f) < 0.05f);
+        CHECK(std::fabs(banner->y - -695.5f) < 0.05f);
+        CHECK(!banner->height_known);
+        CHECK_EQ(banner->slots, 6);
+        CHECK_EQ(banner->price, 30000);
+        CHECK_EQ(banner->radius, 40.0f);
+    }
+
+    const auto* estate = data.Find("safehouse.leonida_keys");
+    CHECK(estate != nullptr);
+    if (estate != nullptr) {
+        CHECK_STR(estate->source_id, "L2731");
+        CHECK_STR(estate->name, "Vercetti Estate");
+        CHECK(std::fabs(estate->x - 906.3f) < 0.05f);
+        CHECK(std::fabs(estate->y - 661.1f) < 0.05f);
+        CHECK_EQ(estate->price, 150000);
+    }
+
+    const auto* paradise = data.Find("garage.grassrivers");
+    CHECK(paradise != nullptr);
+    if (paradise != nullptr) {
+        CHECK_STR(paradise->source_id, "L1495");
+        CHECK_STR(paradise->name, "Paradise Garage");
+        CHECK(std::fabs(paradise->x - -4088.0f) < 0.05f);
+        CHECK(std::fabs(paradise->y - -2424.2f) < 0.05f);
+        CHECK_EQ(paradise->price, 34900);
+    }
+}
+
+TEST(Leonida_AcceptsBomAndCrlf) {
+    const std::string text =
+        std::string("\xEF\xBB\xBF") +
+        "id,source_id,name,x,y,z_source,radius_m,slots,price\r\n"
+        "garage.port_gellhorn,T1,Banner Parking Garage,100,-200,ground,40,6,30000\r\n"
+        "garage.grassrivers,T3,Paradise Garage,400,900,25,40,4,34900\r\n";
+
+    gta6::data::LeonidaData data;
+    CHECK_EQ(data.LoadText(text.c_str()), 2);
+    CHECK(data.valid());
+    const auto* banner = data.Find("garage.port_gellhorn");
+    CHECK(banner != nullptr);
+    if (banner != nullptr) CHECK(!banner->height_known);
+}
+
+TEST(Leonida_RejectsMalformedRows) {
+    struct Case {
+        const char* row;
+        const char* needle;
+    };
+    const Case cases[] = {
+        {"garage.bad,T1,X,0,0,ground,40,4", "nine fields"},
+        {"garage.bad,T1,X,nan,0,ground,40,4,30000", "finite"},
+        {"garage.bad,T1,X,0,0,high,40,4,30000", "z_source"},
+        {"garage.bad,T1,X,0,0,ground,0,4,30000", "radius"},
+        {"garage.bad,T1,X,0,0,ground,40,0,30000", "slots"},
+        {"garage.bad,T1,X,0,0,ground,40,4,0", "price"},
+        {" garage.bad,T1,X,0,0,ground,40,4,30000", "whitespace"},
+        {"garage.bad,T1, X,0,0,ground,40,4,30000", "whitespace"},
+    };
+    for (const Case& c : cases) {
+        const std::string text = std::string(kCsvHeader) + c.row + "\n";
+        gta6::data::LeonidaData data;
+        CHECK_EQ(data.LoadText(text.c_str()), 0);
+        CHECK(!data.valid());
+        CHECK(std::strstr(data.Error(), c.needle) != nullptr);
+    }
+
+    // A wrong header is rejected before any row is looked at.
+    gta6::data::LeonidaData header;
+    CHECK_EQ(header.LoadText("id,source,name,x,y,z,radius,slots,price\n"), 0);
+    CHECK(std::strstr(header.Error(), "header") != nullptr);
+
+    // Duplicate ids and duplicate source rows are both ambiguous on load.
+    gta6::data::LeonidaData duplicate;
+    const std::string twice = std::string(kCsvHeader) +
+                              "garage.a,T1,A,0,0,ground,40,4,1\n"
+                              "garage.a,T2,B,1,1,ground,40,4,1\n";
+    CHECK_EQ(duplicate.LoadText(twice.c_str()), 0);
+    CHECK(std::strstr(duplicate.Error(), "duplicate id") != nullptr);
+
+    gta6::data::LeonidaData duplicate_source;
+    const std::string same_source = std::string(kCsvHeader) +
+                                    "garage.a,T1,A,0,0,ground,40,4,1\n"
+                                    "garage.b,T1,B,1,1,ground,40,4,1\n";
+    CHECK_EQ(duplicate_source.LoadText(same_source.c_str()), 0);
+    CHECK(std::strstr(duplicate_source.Error(), "duplicate source_id") != nullptr);
+
+    // Nine rows is more than the ledger can hold.
+    std::string many = kCsvHeader;
+    for (int i = 0; i < 9; ++i) {
+        char row[120];
+        std::snprintf(row, sizeof row, "garage.g%d,T%d,G,%d,0,ground,40,4,1\n", i, i, i);
+        many += row;
+    }
+    gta6::data::LeonidaData overflow;
+    CHECK_EQ(overflow.LoadText(many.c_str()), 0);
+    CHECK(std::strstr(overflow.Error(), "more rows") != nullptr);
+}
+
+TEST(Leonida_PinnedRowsMatchTheUpstreamFile) {
+    const std::string pin_path =
+        std::string(GTAVI_SOURCE_DIR) + "\\tests\\data\\upstream_locations_pin.txt";
+    const std::string pins = ReadWholeFile(pin_path);
+    CHECK(!pins.empty());
+
+    gta6::data::LeonidaData data;
+    const std::string csv = std::string(GTAVI_SOURCE_DIR) + "\\data\\leonida\\locations.csv";
+    CHECK_EQ(data.LoadFile(csv.c_str()), 3);
+    if (!data.valid()) return;
+
+    // Two routes, one answer: the CSV row and the pinned upstream row must
+    // agree on id, coordinates and name. A drift here means the credit line
+    // points at data the mod no longer uses.
+    std::size_t cursor = 0;
+    int checked = 0;
+    while (cursor < pins.size()) {
+        const std::size_t end = pins.find('\n', cursor);
+        const std::string line = pins.substr(cursor, end == std::string::npos ? std::string::npos
+                                                                             : end - cursor);
+        cursor = end == std::string::npos ? pins.size() : end + 1;
+        if (line.empty() || line[0] == '#') continue;
+
+        char source[16] = {};
+        char name[64] = {};
+        float x = 0.0f;
+        float y = 0.0f;
+        CHECK(std::sscanf(line.c_str(), "%15[^|]|%f|%f|%63[^\n]", source, &x, &y, name) == 4);
+        const gta6::data::LocationRow* row = data.FindBySource(source);
+        CHECK(row != nullptr);
+        if (row != nullptr) {
+            CHECK(std::fabs(row->x - x) < 0.05f);
+            CHECK(std::fabs(row->y - y) < 0.05f);
+            CHECK_STR(row->name, name);
+        }
+        ++checked;
+    }
+    CHECK_EQ(checked, 3);
+
+    // The live comparison is opt-in because CI has no game install. Set the
+    // variable to run the same three rows against Kerosene's real file.
+    const char* live = std::getenv("GTAVI_KEROSENE_LOCATIONS");
+    if (live != nullptr) {
+        const std::string upstream = ReadWholeFile(live);
+        CHECK(!upstream.empty());
+        struct CaseRow {
+            const char* source;
+            float x;
+            float y;
+            const char* name;
+        };
+        const CaseRow rows[] = {
+            {"L2423", -1680.1f, -695.5f, "Banner Parking Garage"},
+            {"L2731", 906.3f, 661.1f, "Vercetti Estate"},
+            {"L1495", -4088.0f, -2424.2f, "Paradise Garage"},
+        };
+        for (const CaseRow& expected : rows) {
+            char prefix[64];
+            std::snprintf(prefix, sizeof prefix, "%s|%.1f|%.1f|", expected.source, expected.x,
+                          expected.y);
+            CHECK(upstream.find(prefix) != std::string::npos);
+            CHECK(upstream.find(expected.name) != std::string::npos);
+        }
+    }
+}
+
+TEST(Proximity_UsesTheFortyMetreHorizontalBand) {
+    auto store_at = [](float offset) -> bool {
+        Rig rig;
+        rig.economy.cash = 1000000;
+        CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+        CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+        CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+        rig.world.vehicle.px = 100.0f + offset;
+        rig.world.vehicle.py = -200.0f;
+        rig.world.vehicle.pz = 30.0f;
+        return rig.node().garage().TryStoreActiveVehicle().ok();
+    };
+    CHECK(store_at(39.9f));
+    CHECK(store_at(40.0f));
+    CHECK(!store_at(40.1f));
+}
+
+TEST(Proximity_UsesHeightOnlyWhenTheDataMeasuredIt) {
+    // Ground data: a car 50 m above the marker is still inside the band,
+    // because the source's z=0 is not a height.
+    {
+        fake::FakeKerosene kerosene;
+        fake::World world;
+        Economy economy;
+        economy.cash = 1000000;
+        world.services.economy = &economy;
+        world.services.capabilities.economy = true;
+        world.leonida.LoadText(
+            "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
+            "garage.port_gellhorn,T1,Banner,100,-200,ground,40,6,30000\n");
+        gta6::addon::Instance instance;
+        CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+        CHECK(instance.restoration()->garage().TryBuyGarage("garage.port_gellhorn").ok());
+        CHECK(instance.restoration()->garage().TryBuyVehicle("sultan").ok());
+        CHECK(instance.restoration()->garage().TryCallPersonalVehicle().ok());
+        world.vehicle.px = 100.0f;
+        world.vehicle.py = -200.0f;
+        world.vehicle.pz = 50.0f;
+        CHECK(instance.restoration()->garage().TryStoreActiveVehicle().ok());
+    }
+
+    // Measured height: 50 m above the marker is outside the sphere.
+    {
+        Rig rig;
+        rig.economy.cash = 1000000;
+        CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+        CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+        CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+        rig.world.vehicle.px = 100.0f;
+        rig.world.vehicle.py = -200.0f;
+        rig.world.vehicle.pz = 80.0f;  // marker is 30
+        CHECK(!rig.node().garage().TryStoreActiveVehicle().ok());
+    }
+}
+
+TEST(Page_BuyRowsComeFromTheDataAndPressBuys) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+
+    // Three properties, one row each, label built from the row it charges for.
+    CHECK(rig.kerosene.Find("Buy Port Gellhorn Garage ($30,000)") != nullptr);
+    CHECK(rig.kerosene.Find("Buy Leonida Keys Safehouse ($150,000)") != nullptr);
+    CHECK(rig.kerosene.Find("Buy Grassrivers Garage ($34,900)") != nullptr);
+
+    rig.kerosene.Press("Buy Port Gellhorn Garage ($30,000)");
+    CHECK(rig.node().garage().IsGarageOwned("garage.port_gellhorn"));
+    CHECK_EQ(rig.economy.cash, 970000);
+}
+
+TEST(Page_LabelsAndOptionsBelongToTheirInstance) {
+    // Two live instances with different prices and different first models. With
+    // file-static label or option arrays the second Build overwrites the first,
+    // and the first page then reads the second's text.
+    fake::FakeKerosene first_api;
+    fake::World first_world;
+    Economy first_economy;
+    first_economy.cash = 1000000;
+    first_world.services.economy = &first_economy;
+    first_world.services.capabilities.economy = true;
+    first_world.leonida.LoadText(
+        "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
+        "garage.port_gellhorn,T1,Banner Parking Garage,100,-200,30,40,6,30000\n");
+    first_world.catalog.Clear();
+    first_world.catalog.LoadText("Sports|alpha\n");
+    gta6::addon::Instance first;
+    CHECK_EQ(first.Init(&first_api.api, first_world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    fake::FakeKerosene second_api;
+    fake::World second_world;
+    Economy second_economy;
+    second_economy.cash = 1000000;
+    second_world.services.economy = &second_economy;
+    second_world.services.capabilities.economy = true;
+    second_world.leonida.LoadText(
+        "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
+        "garage.port_gellhorn,T1,Banner Parking Garage,100,-200,30,40,6,99999\n");
+    second_world.catalog.Clear();
+    second_world.catalog.LoadText("Sports|beta\n");
+    gta6::addon::Instance second;
+    CHECK_EQ(second.Init(&second_api.api, second_world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    const fake::ItemRecord* first_button =
+        first_api.Find("Buy Banner Parking Garage ($30,000)");
+    CHECK(first_button != nullptr);
+    if (first_button != nullptr) {
+        CHECK(first_button->raw_label != nullptr);
+        if (first_button->raw_label != nullptr) {
+            CHECK_STR(first_button->raw_label, "Buy Banner Parking Garage ($30,000)");
+        }
+    }
+
+    const fake::ItemRecord* first_list = first_api.Find(gta6::kerosene::labels::kBuyVehicle);
+    CHECK(first_list != nullptr);
+    if (first_list != nullptr && first_list->raw_options != nullptr) {
+        CHECK(first_list->raw_option_count >= 1);
+        CHECK_STR(first_list->raw_options[0], "Alpha");
+    }
+
+    const fake::ItemRecord* second_list = second_api.Find(gta6::kerosene::labels::kBuyVehicle);
+    CHECK(second_list != nullptr);
+    if (second_list != nullptr && second_list->raw_options != nullptr) {
+        CHECK(second_list->raw_option_count >= 1);
+        CHECK_STR(second_list->raw_options[0], "Beta");
+    }
+}
+
+TEST(Garage_RefusesWithAReasonWhenLocationDataIsMissing) {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    Economy economy;
+    economy.cash = 1000000;
+    world.services.economy = &economy;
+    world.services.capabilities.economy = true;
+    world.leonida.Clear("locations.csv missing");
+
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+    gta6::features::Restoration& node = *instance.restoration();
+
+    CHECK_EQ(node.garage().GarageCount(), 0);
+    CHECK_STR(node.DataError(), "locations.csv missing");
+    CHECK_EQ(node.garage().TryBuyGarage("garage.port_gellhorn").status,
+             gta6::features::OpStatus::LocationDataMissing);
+    CHECK_EQ(node.garage().TryBuyVehicle("sultan").status,
+             gta6::features::OpStatus::LocationDataMissing);
+
+    const std::string status = kerosene.TextOf(gta6::kerosene::labels::kGarageStatus);
+    CHECK(status.find("unavailable: locations.csv missing") != std::string::npos);
+}
+
+TEST(Wiring_InstallsTheLocationTable) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("wiring_leonida");
+    const std::string dir = PrepareDataDir(root);
+
+    fake::FakeKerosene kerosene;
+    kerosene.data_dir = dir;
+    fake::World world;
+    world.services.economy = nullptr;
+    world.services.persistence = nullptr;
+    world.services.catalog = nullptr;
+    world.services.leonida = nullptr;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services built = wiring.Build(&kerosene.api, world.services);
+    CHECK(built.leonida == &wiring.leonida());
+    CHECK(wiring.leonida().valid());
+    CHECK_EQ(wiring.leonida().Count(), 3);
+
+    // Refusal still installs the object, invalid: production must never see a
+    // null pointer that could be mistaken for "use the old placeholders".
+    kerosene.fail_get_data_dir = true;
+    const gta6::ports::Services refused = wiring.Build(&kerosene.api, built);
+    CHECK(refused.leonida == &wiring.leonida());
+    CHECK(!wiring.leonida().valid());
+    CHECK(wiring.leonida().Error()[0] != '\0');
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 // ---- startup restore -------------------------------------------------------
 // Probes, run 2026-12-14. Each mutation was diffed to prove it applied, then
 // the suite was run, then the file was restored:
@@ -1189,7 +1561,7 @@ TEST(Init_RestoresPaidGarageAndCar) {
     {
         WiredRig first(root);
         CHECK(first.wiring.wallet().AddFunds(1000000));
-        first.kerosene.Press(gta6::kerosene::labels::kBuyGaragePortGellhorn);
+        first.kerosene.Press("Buy Port Gellhorn Garage ($30,000)");
         CHECK(first.node().garage().IsGarageOwned("garage.port_gellhorn"));
 
         // The list row: select the first listing as the player would.

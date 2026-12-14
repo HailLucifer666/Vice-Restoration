@@ -12,6 +12,7 @@
 // Kerosene only; the game adapters arrive in `base`.
 // ---------------------------------------------------------------------------
 
+#include "data/leonida_data.h"
 #include "data/model_catalog.h"
 #include "features/wallet.h"
 #include "kerosene/api.h"
@@ -43,11 +44,14 @@ public:
     const features::Wallet& wallet() const { return wallet_; }
     data::ModelCatalog& catalog() { return catalog_; }
     const data::ModelCatalog& catalog() const { return catalog_; }
+    data::LeonidaData& leonida() { return leonida_; }
+    const data::LeonidaData& leonida() const { return leonida_; }
 
 private:
     kerosene::FilePersistence persistence_;
     features::Wallet wallet_;
     data::ModelCatalog catalog_;
+    data::LeonidaData leonida_;
 };
 
 }  // namespace gta6::addon

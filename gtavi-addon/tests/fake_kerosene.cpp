@@ -37,6 +37,7 @@ KeroItem PushItem(void* ctx, KeroMenu menu, ItemKind kind, const char* label, co
     rec.menu = menu;
     rec.kind = kind;
     rec.label = label != nullptr ? label : "";
+    rec.raw_label = label;
     rec.description = desc != nullptr ? desc : "";
     rec.user = user;
     fake->items.push_back(rec);
@@ -129,13 +130,15 @@ KeroItem AddFloat(void* ctx, KeroMenu menu, const char* label, const char* desc,
 }
 
 KeroItem AddList(void* ctx, KeroMenu menu, const char* label, const char* desc,
-                 const char* const* /*options*/, uint32_t /*count*/, int32_t initial,
-                 KeroIntFn fn, void* user) {
+                 const char* const* options, uint32_t count, int32_t initial, KeroIntFn fn,
+                 void* user) {
     const KeroItem handle = PushItem(ctx, menu, ItemKind::List, label, desc, user);
     if (handle != 0) {
         ItemRecord* rec = FindItem(ctx, handle);
         rec->int_fn = fn;
         rec->value = initial;
+        rec->raw_options = options;
+        rec->raw_option_count = count;
     }
     return handle;
 }

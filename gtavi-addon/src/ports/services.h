@@ -19,6 +19,10 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace gta6::data {
+class LeonidaData;
+}
+
 namespace gta6::ports {
 
 // Mirrors the C# ProtagonistId. GTA VI's leads are Jason and Lucia; Shared and
@@ -228,6 +232,10 @@ struct Services {
     IPersistence* persistence = nullptr;
     INotify* notify = nullptr;
     IModelCatalog* catalog = nullptr;
+    // Property data, not a port (like catalog). Production always installs it,
+    // valid or not: a null pointer here would be indistinguishable from "no
+    // data", and the old code answered that by inventing three properties.
+    const data::LeonidaData* leonida = nullptr;
     Capabilities capabilities{};
 
     bool AnyWired() const { return capabilities.Wired() > 0; }

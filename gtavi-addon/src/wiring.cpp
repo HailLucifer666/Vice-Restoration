@@ -15,9 +15,13 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
         persistence_.SetDataDir(nullptr);
         wallet_.SetPersistence(nullptr);
         catalog_.Clear();
+        leonida_.Clear("no data folder from Kerosene");
         base.persistence = nullptr;
         base.economy = nullptr;
         base.catalog = nullptr;
+        // Still installed, so the garage refuses with the reason above instead
+        // of falling back to invented properties.
+        base.leonida = &leonida_;
         base.capabilities.persistence = false;
         base.capabilities.economy = false;
         k.Log(KEROSENE_LOG_WARNING,
@@ -44,6 +48,12 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
     const int models = catalog_.LoadFile(path, &skipped);
     base.catalog = models > 0 ? &catalog_ : nullptr;
 
+    // Properties come from the addon's own data folder, deployed beside it.
+    char data_path[400];
+    std::snprintf(data_path, sizeof data_path, "%slocations.csv", dir);
+    const int locations = leonida_.LoadFile(data_path);
+    base.leonida = &leonida_;
+
     // First live run has never happened: say where the wallet is and what it
     // found, so a failed save is diagnosable from the log rather than inferred.
     char line[512];
@@ -51,6 +61,17 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
                   wallet_.corrupt() ? "CORRUPT (money features refuse)"
                                     : (loaded ? "loaded" : "fresh (no wallet.dat yet)"));
     k.Log(KEROSENE_LOG_INFO, line);
+
+    if (locations > 0) {
+        std::snprintf(line, sizeof line,
+                      "restoration: property data %s: %d locations; garages enabled", data_path,
+                      locations);
+    } else {
+        std::snprintf(line, sizeof line,
+                      "restoration: property data %s: %s; garages disabled", data_path,
+                      leonida_.Error());
+    }
+    k.Log(locations > 0 ? KEROSENE_LOG_INFO : KEROSENE_LOG_ERROR, line);
 
     if (models > 0) {
         std::snprintf(line, sizeof line,

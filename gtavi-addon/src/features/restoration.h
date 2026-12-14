@@ -102,19 +102,22 @@ public:
     // Why an effect will not run right now, or nullptr when it may.
     const char* BlockReason() const;
 
+    // Why the property table is unusable, or "" when it loaded. Shown on the
+    // garage row so a missing CSV is a stated cause, not an empty menu.
+    const char* DataError() const { return data_error_; }
+
 private:
     void SetError(const char* message);
 
-    // Registers garages, the vehicle catalogue and three tickers. The catalogue
-    // is built from Kerosene's vehicles.txt when the model table loaded, so the
-    // names are real Leonida models and the keys are the game's; with no table
-    // the four placeholders keep the ledger mechanics exercisable and the menu
-    // says delivery is unavailable. Prices are placeholders in both cases
-    // (docs/GTAVI_PORT_CONTRACT.md section 4).
+    // Registers garages from data/leonida/locations.csv, the vehicle catalogue
+    // from Kerosene's vehicles.txt, and three tickers. A missing or invalid
+    // property table registers nothing: the garage refuses with DataError()
+    // instead of selling invented locations.
     void SeedCatalogue();
 
     ports::Services services_{};
     State state_{};
+    char data_error_[192] = {};
 
     CarTheft car_theft_;
     Wanted wanted_;

@@ -141,6 +141,30 @@ data-folder branches.
 model hashes.** GTA VI models are 64-bit keys, not the 32-bit hashes GTA V used,
 and the names differ.
 
+**Property data comes from `data/leonida/locations.csv`** (2026-12-14), deployed
+beside the addon in `mods\Kerosene\addons\<id>\`. It is the only source of
+purchasable properties: a missing or invalid file registers nothing and the
+garage refuses with the file, line and reason in `ViceHook.log`. The old
+hardcoded placeholder coordinates are gone.
+
+| Column | Meaning |
+| --- | --- |
+| `id` | permanent ledger key; saves reference it, never rename a row |
+| `source_id` | id in Kerosene's `locations.txt`, for the upstream check |
+| `name` | menu title |
+| `x`, `y` | copied from the upstream row |
+| `z_source` | `ground` (upstream z=0 means "find the ground") or a measured height |
+| `radius_m` | store-proximity radius; horizontal always, vertical only when measured |
+| `slots`, `price` | capacity and price; prices are illustrative |
+
+**Attribution.** The coordinates and names are from *"GTA VI Landmarks Data"*,
+gtadb.org contributors ([map.gtadb.org](https://map.gtadb.org)), delivered
+through Kerosene's `locations.txt`, licensed **CC BY 4.0**. Changes: three rows
+selected, stable ledger ids added, radii, slot counts and prices chosen for this
+mod. The bundled `tests/data/upstream_locations_pin.txt` records the three
+upstream rows, and a test compares the CSV against it (and against the installed
+file when `GTAVI_KEROSENE_LOCATIONS` is set).
+
 **Vehicle model keys are read from Kerosene's own list at init** (Phase C,
 2026-12-12). `mods\Kerosene\vehicles.txt` is found two levels up from the
 addon's data folder (`mods\Kerosene\addons\<id>\`), parsed once, and exposed to
