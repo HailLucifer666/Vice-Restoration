@@ -17,6 +17,7 @@
 
 #include "data/leonida_data.h"
 #include "data/model_catalog.h"
+#include "data/vehicle_catalogue.h"
 #include "ports/services.h"
 
 namespace fake {
@@ -30,6 +31,16 @@ inline constexpr const char* kFixtureLocations =
     "garage.port_gellhorn,T1,Port Gellhorn Garage,100,-200,30,40,6,30000\n"
     "safehouse.leonida_keys,T2,Leonida Keys Safehouse,-800,1200,10,40,4,150000\n"
     "garage.grassrivers,T3,Grassrivers Garage,400,900,25,40,4,34900\n";
+
+// The priced catalogue the logic rigs use. Order and prices match the old
+// per-category seeding, so the same listing index buys the same model.
+inline constexpr const char* kFixtureCatalogue =
+    "# fixture catalogue (tests)\n"
+    "model,name,category,price\n"
+    "cheetah,Cheetah,Supercar,650000\n"
+    "sultan,Sultan,Sports,60000\n"
+    "bati,Bati,Motorcycle,25000\n"
+    "tailgater,Tailgater,Standard,40000\n";
 
 struct Player final : gta6::ports::IPlayerService {
     bool ready = true;
@@ -300,6 +311,7 @@ struct World {
     // while the delivery path is live. Tests for "no data" empty it.
     gta6::data::ModelCatalog catalog;
     gta6::data::LeonidaData leonida;
+    gta6::data::VehicleCatalogue catalogue;
     gta6::ports::Services services;
 
     World() {
@@ -310,6 +322,7 @@ struct World {
             "Motorcycles & Bicycles|bati\n"
             "Coupes & Sedans|tailgater\n");
         leonida.LoadText(kFixtureLocations);
+        catalogue.LoadText(kFixtureCatalogue);
 
         services.player = &player;
         services.vehicle = &vehicle;
@@ -321,6 +334,7 @@ struct World {
         services.notify = &notify;
         services.catalog = &catalog;
         services.leonida = &leonida;
+        services.catalogue = &catalogue;
         services.capabilities.player = true;
         services.capabilities.vehicle = true;
         services.capabilities.weapon = true;

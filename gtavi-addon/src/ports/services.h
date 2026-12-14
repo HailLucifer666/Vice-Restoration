@@ -21,6 +21,7 @@
 
 namespace gta6::data {
 class LeonidaData;
+class VehicleCatalogue;
 }
 
 namespace gta6::ports {
@@ -236,6 +237,10 @@ struct Services {
     // valid or not: a null pointer here would be indistinguishable from "no
     // data", and the old code answered that by inventing three properties.
     const data::LeonidaData* leonida = nullptr;
+    // Priced listings. Separate from IModelCatalog on purpose: the catalogue
+    // decides what is for sale, the model table decides whether the game has a
+    // key for it. A name needs both before it can be bought or delivered.
+    const data::VehicleCatalogue* catalogue = nullptr;
     Capabilities capabilities{};
 
     bool AnyWired() const { return capabilities.Wired() > 0; }

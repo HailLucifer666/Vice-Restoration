@@ -55,6 +55,11 @@ const NativeGaps& Gaps();
 // Kerosene-backed sink here before the services are handed out.
 void SetNotifyBridge(ports::INotify* notify);
 
+// The model table is installed by addon::Wiring after it reads Kerosene's
+// vehicles.txt. The spawn path uses it to refuse a ledger token the game cannot
+// turn into a key, before any entity is created.
+void SetModelCatalog(const ports::IModelCatalog* catalog);
+
 ports::Services InstallViceHookServices();
 
 }  // namespace gta6::game

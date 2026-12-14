@@ -28,6 +28,7 @@ struct PageContext {
     };
     GarageButton garage_buttons[features::GarageLedger::kMaxGarages] = {};
     const char* vehicle_options[features::GarageLedger::kMaxListings] = {};
+    char vehicle_labels[features::GarageLedger::kMaxListings][96] = {};
     uint32_t vehicle_count = 0;
     const char* ticker_options[features::Stocks::kMaxTickers] = {};
     uint32_t ticker_count = 0;

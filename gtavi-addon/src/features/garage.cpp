@@ -35,8 +35,7 @@ bool EqualsIgnoreCase(const char* a, const char* b) {
 // the table knows it: the ledger then reads like data, and a later delivery
 // hashes the same string the save wrote. Unknown keys are kept as they are.
 void NormalizeModelToken(const ports::IModelCatalog* catalog, const char* in, char* out,
-                         std::size_t capacity) {
-    if (in != nullptr && in[0] == '0' && (in[1] == 'x' || in[1] == 'X') && catalog != nullptr &&
+                         std::size_t capacity) {    if (in != nullptr && in[0] == '0' && (in[1] == 'x' || in[1] == 'X') && catalog != nullptr &&
         catalog->Ready()) {
         std::uint64_t key = 0;
         if (data::ParseModelId(in, &key)) {
@@ -60,6 +59,17 @@ bool IsValidModelToken(const char* model) {
         if (!ok) return false;
     }
     return true;
+}
+
+// A ledger token must resolve to a key the game actually has. A name is looked
+// up in Kerosene's table; a stored 0x key is looked up by key. ParseModelId
+// alone mints a Murmur hash for any string, so without this gate a typo in the
+// ledger reaches the engine and fails there with no usable cause.
+bool ModelKnown(const ports::IModelCatalog& catalog, const char* token) {
+    if (token == nullptr || !catalog.Ready()) return false;
+    if (catalog.Find(token) != nullptr) return true;
+    std::uint64_t key = 0;
+    return data::ParseModelId(token, &key) && key != 0 && catalog.FindByKey(key) != nullptr;
 }
 
 const char* StateName(VehicleState state) {
@@ -382,6 +392,17 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
     const Listing* listing = FindListing(model_id);
     if (listing == nullptr) return Fail(OpStatus::UnknownVehicleModel, "Unknown vehicle model.");
 
+    // Sales need both halves: a listing to price it and a game key to spawn it.
+    const ports::IModelCatalog* catalog = services_.catalog;
+    if (catalog == nullptr || !catalog->Ready()) {
+        return Fail(OpStatus::UnknownVehicleModel,
+                    "Vehicle data missing (Kerosene's vehicles.txt); sales are disabled.");
+    }
+    if (!ModelKnown(*catalog, listing->model_id)) {
+        return Fail(OpStatus::UnknownVehicleModel,
+                    "That model is not in the game's vehicle table; it cannot be sold.");
+    }
+
     // Purchase needs an owned garage with a free slot.
     const GarageDef* target = nullptr;
     int slot = -1;
@@ -572,6 +593,11 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
         return Fail(OpStatus::SpawnFailed,
                     "Delivery unavailable: Kerosene's vehicles.txt was not found "
                     "(see ViceHook.log).");
+    }
+    // The ledger token must resolve to a real game key before anything spawns.
+    if (!ModelKnown(*services_.catalog, chosen->model_id)) {
+        return Fail(OpStatus::SpawnFailed,
+                    "This car's model is not in the game's vehicle table; delivery refused.");
     }
     if (!v->SupportsSpawn()) {
         return Fail(OpStatus::SpawnFailed,

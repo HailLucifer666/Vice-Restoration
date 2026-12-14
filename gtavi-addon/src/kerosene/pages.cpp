@@ -471,15 +471,24 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
     for (int i = 0; i < context->restoration->garage().ListingCount(); ++i) {
         const features::Listing* listing = context->restoration->garage().ListingAt(i);
         if (listing == nullptr) break;
-        context->vehicle_options[context->vehicle_count++] = listing->name;
+        // The price is shown before selection, and the label is owned by this
+        // page so two instances cannot share it.
+        char money[24];
+        FormatMoney(money, sizeof money, listing->price);
+        std::snprintf(context->vehicle_labels[context->vehicle_count],
+                      sizeof context->vehicle_labels[context->vehicle_count], "%s ($%s)",
+                      listing->name, money);
+        context->vehicle_options[context->vehicle_count] =
+            context->vehicle_labels[context->vehicle_count];
+        ++context->vehicle_count;
     }
     if (context->vehicle_count > 0) {
         h.list_vehicle = api.AddList(
             h.root, labels::kBuyVehicle,
             context->restoration->garage().DeliverySupported()
-                ? "Real Leonida models from Kerosene's vehicles.txt. Prices are placeholders until "
-                  "the catalogue is priced. The mechanic delivers a bought car."
-                : "Placeholder catalogue: vehicles.txt was not found, so delivery is unavailable. "
+                ? "Models and prices come from data/leonida/catalogue.csv. An unknown model is "
+                  "refused before anything spawns."
+                : "Kerosene's vehicles.txt was not found, so delivery is unavailable. "
                   "Bought cars go into a garage slot only.",
             context->vehicle_options, context->vehicle_count, 0, &OnBuySelectedVehicle, context);
     }

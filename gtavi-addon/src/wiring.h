@@ -14,6 +14,7 @@
 
 #include "data/leonida_data.h"
 #include "data/model_catalog.h"
+#include "data/vehicle_catalogue.h"
 #include "features/wallet.h"
 #include "kerosene/api.h"
 #include "kerosene/persistence.h"
@@ -46,12 +47,15 @@ public:
     const data::ModelCatalog& catalog() const { return catalog_; }
     data::LeonidaData& leonida() { return leonida_; }
     const data::LeonidaData& leonida() const { return leonida_; }
+    data::VehicleCatalogue& catalogue() { return catalogue_; }
+    const data::VehicleCatalogue& catalogue() const { return catalogue_; }
 
 private:
     kerosene::FilePersistence persistence_;
     features::Wallet wallet_;
     data::ModelCatalog catalog_;
     data::LeonidaData leonida_;
+    data::VehicleCatalogue catalogue_;
 };
 
 }  // namespace gta6::addon

@@ -105,6 +105,8 @@ public:
     // Why the property table is unusable, or "" when it loaded. Shown on the
     // garage row so a missing CSV is a stated cause, not an empty menu.
     const char* DataError() const { return data_error_; }
+    // Why the priced catalogue is unusable, or "" when it loaded.
+    const char* CatalogueError() const { return catalogue_error_; }
 
 private:
     void SetError(const char* message);
@@ -118,6 +120,7 @@ private:
     ports::Services services_{};
     State state_{};
     char data_error_[192] = {};
+    char catalogue_error_[192] = {};
 
     CarTheft car_theft_;
     Wanted wanted_;

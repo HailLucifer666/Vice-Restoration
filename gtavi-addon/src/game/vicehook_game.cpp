@@ -287,6 +287,22 @@ struct VehicleImpl final : ports::IVehicleService {
             return false;
         }
 
+        // ParseModelId hashes any string, so a typo in the ledger would reach
+        // the engine as a plausible key and fail there with no usable cause.
+        // Resolve the token against Kerosene's table first: names by name,
+        // stored keys by key, and the two must agree on the key.
+        if (g_catalog == nullptr || !g_catalog->Ready()) {
+            LogOnce("restoration: delivery refused: no vehicle table; cannot resolve the model");
+            return false;
+        }
+        const bool by_key = model_id[0] == '0' && (model_id[1] == 'x' || model_id[1] == 'X');
+        const ports::ModelEntry* entry =
+            by_key ? g_catalog->FindByKey(key) : g_catalog->Find(model_id);
+        if (entry == nullptr || entry->key != key) {
+            LogOnce("restoration: delivery refused: the model is not in Kerosene's vehicles.txt");
+            return false;
+        }
+
         // This runs on Kerosene's worker fiber (the delivery is posted as a job),
         // which is the only place waiting is allowed. Kerosene's own spawn button
         // documents the same requirement.
@@ -483,6 +499,12 @@ const char* HookVersionText() { return g_hook_text; }
 const NativeGaps& Gaps() { return g_gaps; }
 
 void SetNotifyBridge(ports::INotify* notify) { g_notify = notify; }
+
+namespace {
+const ports::IModelCatalog* g_catalog = nullptr;
+}
+
+void SetModelCatalog(const ports::IModelCatalog* catalog) { g_catalog = catalog; }
 
 ports::Services InstallViceHookServices() {
     ReadHostInfo();

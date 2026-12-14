@@ -210,6 +210,7 @@ std::string PrepareDataDir(const std::string& root) {
     fs::create_directories(dir, ec);
     WriteFixtureFile(root + "\\vehicles.txt", kFixtureVehicles);
     WriteFixtureFile(dir + "locations.csv", fake::kFixtureLocations);
+    WriteFixtureFile(dir + "catalogue.csv", fake::kFixtureCatalogue);
     return dir;
 }
 
@@ -877,9 +878,11 @@ TEST(Row_CallVehicleDeliversThroughAJob) {
     // job inline and counts it, so this fails if the row ever calls the engine
     // directly again.
     NoDataRig rig;
-    rig.economy.cash = 1000000;
-    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
-    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
+        "RECORD_COUNT=3\nEND_OF_FILE\n";
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
     const int before = rig.kerosene.jobs;
 
     rig.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
@@ -1016,11 +1019,20 @@ TEST(Garage_CallSpawnFailureLeavesTheRecordStored) {
 
 TEST(Garage_DeliveryRefusesWithoutTheModelTable) {
     // No key table: the failure is data, not the engine, and it must be said
-    // that way — and no spawn may be attempted.
+    // that way — and no spawn may be attempted. The ledger is written by hand
+    // because sales are disabled too when the table is missing.
     NoDataRig rig;
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
+        "RECORD_COUNT=3\nEND_OF_FILE\n";
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
+
+    // Sales need the table as well, so nothing can be bought by accident.
     rig.economy.cash = 1000000;
-    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
-    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    const auto sale = rig.node().garage().TryBuyVehicle("sultan");
+    CHECK_EQ(sale.status, gta6::features::OpStatus::UnknownVehicleModel);
+    CHECK(std::strstr(sale.message, "sales are disabled") != nullptr);
 
     const auto result = rig.node().garage().TryCallPersonalVehicle();
     CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
@@ -1438,6 +1450,9 @@ TEST(Page_LabelsAndOptionsBelongToTheirInstance) {
     first_world.leonida.LoadText(
         "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
         "garage.port_gellhorn,T1,Banner Parking Garage,100,-200,30,40,6,30000\n");
+    first_world.catalogue.LoadText(
+        "model,name,category,price\n"
+        "alpha,Alpha,Sports,1000\n");
     first_world.catalog.Clear();
     first_world.catalog.LoadText("Sports|alpha\n");
     gta6::addon::Instance first;
@@ -1452,6 +1467,9 @@ TEST(Page_LabelsAndOptionsBelongToTheirInstance) {
     second_world.leonida.LoadText(
         "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
         "garage.port_gellhorn,T1,Banner Parking Garage,100,-200,30,40,6,99999\n");
+    second_world.catalogue.LoadText(
+        "model,name,category,price\n"
+        "beta,Beta,Sports,2000\n");
     second_world.catalog.Clear();
     second_world.catalog.LoadText("Sports|beta\n");
     gta6::addon::Instance second;
@@ -1471,14 +1489,14 @@ TEST(Page_LabelsAndOptionsBelongToTheirInstance) {
     CHECK(first_list != nullptr);
     if (first_list != nullptr && first_list->raw_options != nullptr) {
         CHECK(first_list->raw_option_count >= 1);
-        CHECK_STR(first_list->raw_options[0], "Alpha");
+        CHECK_STR(first_list->raw_options[0], "Alpha ($1,000)");
     }
 
     const fake::ItemRecord* second_list = second_api.Find(gta6::kerosene::labels::kBuyVehicle);
     CHECK(second_list != nullptr);
     if (second_list != nullptr && second_list->raw_options != nullptr) {
         CHECK(second_list->raw_option_count >= 1);
-        CHECK_STR(second_list->raw_options[0], "Beta");
+        CHECK_STR(second_list->raw_options[0], "Beta ($2,000)");
     }
 }
 
@@ -1524,6 +1542,9 @@ TEST(Wiring_InstallsTheLocationTable) {
     CHECK(built.leonida == &wiring.leonida());
     CHECK(wiring.leonida().valid());
     CHECK_EQ(wiring.leonida().Count(), 3);
+    CHECK(built.catalogue == &wiring.catalogue());
+    CHECK(wiring.catalogue().valid());
+    CHECK_EQ(wiring.catalogue().Count(), 4);
 
     // Refusal still installs the object, invalid: production must never see a
     // null pointer that could be mistaken for "use the old placeholders".
@@ -1532,9 +1553,154 @@ TEST(Wiring_InstallsTheLocationTable) {
     CHECK(refused.leonida == &wiring.leonida());
     CHECK(!wiring.leonida().valid());
     CHECK(wiring.leonida().Error()[0] != '\0');
+    CHECK(refused.catalogue == &wiring.catalogue());
+    CHECK(!wiring.catalogue().valid());
 
     std::error_code ec;
     fs::remove_all(root, ec);
+}
+
+// ---- priced catalogue ------------------------------------------------------
+// Probes, run 2026-12-14, each diff-verified then restored:
+//   (a) spawn-side ModelKnown gate removed      -> Delivery_UnknownModelInTheLedgerRefusesBeforeSpawn
+//   (b) sales skip the model-table requirement  -> Garage_DeliveryRefusesWithoutTheModelTable
+//   (c) any category string accepted            -> Catalogue_SkipsABadRowWithAReason + NoValidRows
+//   (d) list label drops the price              -> Page_ShowsThePriceBeforeSelection + LabelsBelong
+//   (e) CSV sells a model the pin lacks         -> Catalogue_LoadsTheBundledCsv + PinnedModelsExist
+//   (f) Wiring stops installing the catalogue   -> Wiring_InstallsTheLocationTable + 2 restore tests
+
+TEST(Catalogue_LoadsTheBundledCsv) {
+    gta6::data::VehicleCatalogue catalogue;
+    const std::string path = std::string(GTAVI_SOURCE_DIR) + "\\data\\leonida\\catalogue.csv";
+    CHECK_EQ(catalogue.LoadFile(path.c_str()), 12);
+    CHECK(catalogue.valid());
+    CHECK_EQ(catalogue.Skipped(), 0);
+
+    const auto* futo = catalogue.Find("futo");
+    CHECK(futo != nullptr);
+    if (futo != nullptr) {
+        CHECK_STR(futo->name, "Futo");
+        CHECK_STR(futo->category, "Classic");
+        CHECK_EQ(futo->price, 9000);  // the acceptance run buys this price
+    }
+    const auto* sanchez = catalogue.Find("sanchez");
+    CHECK(sanchez != nullptr);
+    if (sanchez != nullptr) CHECK_STR(sanchez->category, "Motorcycle");
+}
+
+TEST(Catalogue_SkipsABadRowWithAReason) {
+    const std::string text =
+        "model,name,category,price\n"
+        "futo,Futo,Classic,9000\n"
+        "broken,Broken,Spaceship,1\n"
+        "sultan,Sultan,Sports,0\n";
+    gta6::data::VehicleCatalogue catalogue;
+    CHECK_EQ(catalogue.LoadText(text.c_str()), 1);
+    CHECK(catalogue.valid());
+    CHECK_EQ(catalogue.Skipped(), 2);
+    // The first skip is named, with its line, so a typo is not silent.
+    CHECK(std::strstr(catalogue.Error(), "category") != nullptr);
+    CHECK(catalogue.Find("broken") == nullptr);
+}
+
+TEST(Catalogue_NoValidRowsDisablesSales) {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    world.catalogue.LoadText("model,name,category,price\nbroken,Broken,Spaceship,1\n");
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    gta6::features::Restoration& node = *instance.restoration();
+    CHECK_EQ(node.garage().ListingCount(), 0);
+    CHECK(node.CatalogueError()[0] != '\0');
+    CHECK(kerosene.Find(gta6::kerosene::labels::kBuyVehicle) == nullptr);
+    CHECK_EQ(node.garage().TryBuyVehicle("sultan").status,
+             gta6::features::OpStatus::UnknownVehicleModel);
+}
+
+TEST(Catalogue_PinnedModelsExistInTheUpstreamFile) {
+    const std::string pin_path =
+        std::string(GTAVI_SOURCE_DIR) + "\\tests\\data\\upstream_models_pin.txt";
+    const std::string pins = ReadWholeFile(pin_path);
+    CHECK(!pins.empty());
+
+    gta6::data::VehicleCatalogue catalogue;
+    const std::string csv = std::string(GTAVI_SOURCE_DIR) + "\\data\\leonida\\catalogue.csv";
+    CHECK_EQ(catalogue.LoadFile(csv.c_str()), 12);
+    if (!catalogue.valid()) return;
+
+    std::vector<std::string> models;
+    std::size_t cursor = 0;
+    while (cursor < pins.size()) {
+        const std::size_t end = pins.find('\n', cursor);
+        std::string line = pins.substr(cursor, end == std::string::npos ? std::string::npos
+                                                                       : end - cursor);
+        cursor = end == std::string::npos ? pins.size() : end + 1;
+        if (line.empty() || line[0] == '#') continue;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        models.push_back(line);
+        CHECK(catalogue.Find(line.c_str()) != nullptr);
+    }
+    CHECK_EQ(models.size(), static_cast<std::size_t>(12));
+
+    // Opt-in live half: every pinned model must be a line in Kerosene's own
+    // vehicles.txt (category|model), so the shop cannot sell a name the game
+    // does not key.
+    const char* live = std::getenv("GTAVI_KEROSENE_VEHICLES");
+    if (live != nullptr) {
+        const std::string upstream = ReadWholeFile(live);
+        CHECK(!upstream.empty());
+        for (const std::string& model : models) {
+            const std::string needle = "|" + model;
+            bool found = false;
+            std::size_t pos = 0;
+            while (!found && (pos = upstream.find(needle, pos)) != std::string::npos) {
+                const std::size_t after = pos + needle.size();
+                found = after >= upstream.size() || upstream[after] == '\n' ||
+                        upstream[after] == '\r' || upstream[after] == '|';
+                ++pos;
+            }
+            CHECK(found);
+        }
+    }
+}
+
+TEST(Delivery_UnknownModelInTheLedgerRefusesBeforeSpawn) {
+    Rig rig;
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|totallyfake|Stored|Shared|0\n"
+        "RECORD_COUNT=3\nEND_OF_FILE\n";
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
+
+    const auto result = rig.node().garage().TryCallPersonalVehicle();
+    CHECK_EQ(result.status, gta6::features::OpStatus::SpawnFailed);
+    CHECK(std::strstr(result.message, "not in the game's vehicle table") != nullptr);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
+}
+
+TEST(Page_ShowsThePriceBeforeSelection) {
+    Rig rig;
+    const fake::ItemRecord* list = rig.kerosene.Find(gta6::kerosene::labels::kBuyVehicle);
+    CHECK(list != nullptr);
+    if (list != nullptr && list->raw_options != nullptr) {
+        CHECK(list->raw_option_count >= 1);
+        if (list->raw_option_count >= 1) CHECK_STR(list->raw_options[0], "Cheetah ($650,000)");
+    }
+}
+
+TEST(Page_ListsEveryBundledCatalogueRow) {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    const std::string csv = std::string(GTAVI_SOURCE_DIR) + "\\data\\leonida\\catalogue.csv";
+    CHECK_EQ(world.catalogue.LoadFile(csv.c_str()), 12);
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    CHECK_EQ(instance.restoration()->garage().ListingCount(), 12);
+    const fake::ItemRecord* list = kerosene.Find(gta6::kerosene::labels::kBuyVehicle);
+    CHECK(list != nullptr);
+    if (list != nullptr) CHECK_EQ(list->raw_option_count, static_cast<uint32_t>(12));
 }
 
 // ---- startup restore -------------------------------------------------------
@@ -2320,7 +2486,10 @@ TEST(Wiring_NoModelTableLeavesTheCatalogueNull) {
     fs::remove_all(root, ec);
 }
 
-TEST(Catalogue_UsesRealModelsWhenTheTableLoads) {
+TEST(Catalogue_ListingsComeFromThePriceFileNotTheModelTable) {
+    // The model table answers "does the game have a key"; it does not decide
+    // what is for sale. With a table holding four unrelated models, the four
+    // listings still come from the fixture catalogue, in file order.
     fake::FakeKerosene kerosene;
     fake::World world;
     world.catalog.Clear();
@@ -2332,13 +2501,14 @@ TEST(Catalogue_UsesRealModelsWhenTheTableLoads) {
 
     gta6::features::GarageLedger& garage = instance.restoration()->garage();
     CHECK_EQ(garage.ListingCount(), 4);
-    const char* expected[] = {"emerus", "banshee", "avarus", "akane"};
+    const char* expected[] = {"cheetah", "sultan", "bati", "tailgater"};
+    const int prices[] = {650000, 60000, 25000, 40000};
     for (int i = 0; i < 4 && i < garage.ListingCount(); ++i) {
         const gta6::features::Listing* listing = garage.ListingAt(i);
         CHECK(listing != nullptr);
-        if (listing != nullptr) CHECK_STR(listing->model_id, expected[i]);
-        if (listing != nullptr && listing->name[0] >= 'a' && listing->name[0] <= 'z') {
-            Fail(__FILE__, __LINE__, "listing name not capitalised", g_current_test);
+        if (listing != nullptr) {
+            CHECK_STR(listing->model_id, expected[i]);
+            CHECK_EQ(listing->price, prices[i]);
         }
     }
 }
@@ -2463,8 +2633,8 @@ TEST(Init_BadgesDeliveryWithoutData) {
 }
 
 TEST(Init_BuyVehicleSaysDeliveryIsUnavailable) {
-    // No model table: the row still lists the placeholder catalogue so the
-    // ledger can be exercised, and the description states the real limitation.
+    // No model table: the priced listings still appear, and the description
+    // names the half that is missing instead of letting every press fail.
     fake::FakeKerosene kerosene;
     fake::World world;
     world.catalog.Clear();
@@ -2479,15 +2649,13 @@ TEST(Init_BuyVehicleSaysDeliveryIsUnavailable) {
     }
 }
 
-TEST(Init_BuyVehicleOffersRealModelsWhenTheTableLoads) {
-    // With the table, the description stops claiming the catalogue is a
-    // placeholder and says what is still provisional: the prices.
+TEST(Init_BuyVehicleNamesTheCatalogueAsItsSource) {
     Rig rig;
     const fake::ItemRecord* item = rig.kerosene.Find(gta6::kerosene::labels::kBuyVehicle);
     CHECK(item != nullptr);
     if (item != nullptr) {
-        CHECK(item->description.find("Real Leonida models") != std::string::npos);
-        CHECK(item->description.find("Prices are placeholders") != std::string::npos);
+        CHECK(item->description.find("data/leonida/catalogue.csv") != std::string::npos);
+        CHECK(item->description.find("unknown model is refused") != std::string::npos);
     }
 }
 
