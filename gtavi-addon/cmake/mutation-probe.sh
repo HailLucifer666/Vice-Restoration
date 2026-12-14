@@ -56,6 +56,10 @@ PY
     # object as fresh and skips the rebuild, so the mutation outlives the probe.
     # touch() forces the next build to recompile.
     mv "$file.probe-backup" "$file" && touch "$file"
+    # Ninja compares timestamps at coarse resolution: a mutate-build-restore
+    # cycle inside one second can leave the mutated object looking fresh. Delete
+    # it so the next build is guaranteed to compile the restored source.
+    rm -f "build/CMakeFiles/restoration_core.dir/$file.obj"
 }
 
 echo "== phase 0 probes =="
