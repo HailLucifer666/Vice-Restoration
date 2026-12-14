@@ -56,18 +56,7 @@ PY
     # object as fresh and skips the rebuild, so the mutation outlives the probe.
     # touch() forces the next build to recompile.
     mv "$file.probe-backup" "$file" && touch "$file"
-    # Keep the original mtime so the deploy freshness gate sees a source tree
-    # older than the candidate ASI once the probes are over.
-    [ -f "$file.probe-time" ] || true
 }
-
-# Mark every source file's original mtime once, before the first mutation.
-mark_mtimes() {
-    for f in $(find src -name '*.cpp' -o -name '*.h'); do
-        [ -f "$f.probe-time" ] || touch -r "$f" "$f.probe-time"
-    done
-}
-mark_mtimes
 
 echo "== phase 0 probes =="
 
@@ -383,12 +372,6 @@ probe "wallet recovery keeps the poison primary" \
       "            if (from_backup && false) {" \
       "Wallet_ZeroBytePrimaryRecoversAndDropsThePoisonFile"
 
-# Restore the original mtimes so a later staging run is not refused as stale.
-for marker in $(find src -name '*.probe-time'); do
-    target=${marker%.probe-time}
-    touch -r "$marker" "$target" && rm -f "$marker"
-done
-
 probe "the line cap parses a prefix" \
       src/features/garage.cpp \
       "    if (i < bytes) return false;" \
@@ -405,6 +388,17 @@ probe "a slot number can overflow" \
       "        // probe: no slot bound" \
       "Garage_ParserRefusesASlotNumberThatCouldOverflow"
 
+# A probe restores the file and touches it, but Ninja may still hold an object
+# built from the mutation if the timestamps are close. The only safe end is a
+# forced rebuild from the restored sources, then the suite. This line is what
+# would have caught a mutation that outlived its probe.
+for f in $(find src -name '*.cpp' -o -name '*.h'); do touch "$f"; done
+echo
+echo "== final suite from the restored tree =="
+cmd //c "cmake\test.bat"
+final=$?
+
 echo
 echo "probes caught: $PASS, missed: $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
+[ "$final" -eq 0 ] || { echo "FAIL final suite is not green"; exit 1; }

@@ -127,7 +127,7 @@ bool Wallet::ParseBytes(char* text, std::size_t /*bytes*/) {
         for (; *p != '\0'; ++p) {
             if (*p < '0' || *p > '9') return false;
             value = value * 10 + (*p - '0');
-            if (value > 100000000) return false;
+            if (value > kMaxBalance) return false;
         }
         parsed[i] = value;
         cursor = line_end + 1;

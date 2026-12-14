@@ -90,7 +90,7 @@ Artefacts (staged, never installed into the game folder):
 
 | File | SHA-256 |
 | --- | --- |
-| `GTAVI-Restoration.asi` | `ac81231310e4c93cd110ee4181e09599781481bbe1c8a1cc6f41f82a2b448902` |
+| `GTAVI-Restoration.asi` | `0d50cc1704df0fd2d90a4b077e4a7db3827f6184f99d8491be42ba93f223de5c` |
 | `locations.csv` | `788bdde254d94f8a8d92898b65f523f66ec0fdf332b01336037d8dd84dd0de67` |
 | `catalogue.csv` | `77caaf11a3abb49e3ca9998a03c7b463b272617ee38e622f11480cbe65e30de6` |
 
