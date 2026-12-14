@@ -25,7 +25,8 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
 
 ## Install or update the addon
 
-1. Close the game, or leave it open — see step 3. Build first:
+1. Close the game: the ASI is locked while it runs, so a live install fails and
+   rolls back. Build first:
    ```bat
    cmake\build.bat
    ```
@@ -33,8 +34,11 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
    verifies the three SHA-256s):
    ```bat
    cmake\deploy.bat
-   cmake\deploy.bat --install "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp" --yes
+   cmake\deploy.bat --install "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods" --yes
    ```
+   The argument is `Larp\mods`, the folder that holds `Kerosene.asi` and
+   `ViceHook.dll`. Passing the Larp root lands the ASI where ViceHook never
+   looks; the script now refuses a folder without either file.
    A manual copy needs all three files:
    ```bat
    copy /Y build\dist\GTAVI-Restoration.asi "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\"
@@ -42,8 +46,9 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
    copy /Y data\leonida\catalogue.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Kerosene\addons\com.classicgta.gtavi-restoration\"
    ```
    The ASI alone starts, but the garage and shop are disabled without the CSVs.
-3. In game, press **Insert**. ViceHook reloads every plugin, ours included. You
-   do not have to restart the game while iterating.
+3. In game, press **Insert**. ViceHook reloads every plugin, ours included. That
+   is for iterating on plugin code without a restart; the launch the acceptance
+   run certifies is a normal start with no Insert.
 
 ## Stage, verify and roll back without touching the game
 
@@ -58,16 +63,21 @@ cmake\deploy.bat --stage D:\out     rem stage elsewhere
 cmake\deploy.bat --self-test        rem disposable-tree checks
 ```
 
+`--allow-stale` disables the ASI-older-than-`src/` check. It exists for a
+deliberate deploy of an old build; using it hides exactly the mistake the check
+is there for, so it is not for normal use.
+
 Staging never deletes a file it did not create, so an existing `garage.dat` in
 the destination addon folder survives. The script writes `manifest.txt` with the
 three SHA-256s and re-hashes every staged file before reporting success. The
 self-test proves that: sentinel kept, repeat staging succeeds, a tampered
-payload is caught, and a missing ASI is refused.
+payload is caught, a missing ASI is refused, a wrong install root is refused,
+and a failed install leaves nothing behind.
 
 A live copy writes outside this project and requires the explicit consent flag:
 
 ```bat
-cmake\deploy.bat --install "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp" --yes
+cmake\deploy.bat --install "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods" --yes
 ```
 
 It backs the previous payload up under `.restoration-backup\`, copies the CSVs

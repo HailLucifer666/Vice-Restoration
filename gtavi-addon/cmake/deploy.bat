@@ -152,6 +152,13 @@ exit /b 0
 rem ---- install (opt-in) -----------------------------------------------------
 :install
 set "DEST=%~1"
+rem The destination is Larp\mods, the folder that holds Kerosene.asi and
+rem ViceHook.dll. Passing the Larp root used to land the ASI one level too high,
+rem where ViceHook never looks, and still print PASS.
+if not exist "%DEST%\Kerosene.asi" if not exist "%DEST%\ViceHook.dll" (
+    echo [FAIL] --install destination is not Larp\mods: no Kerosene.asi or ViceHook.dll in %DEST%
+    exit /b 1
+)
 set "STAMP=%RANDOM%%RANDOM%"
 set "BAK=%DEST%\.restoration-backup\%STAMP%"
 
@@ -285,6 +292,8 @@ rem after both CSVs are in place. Rollback must remove the files it created and
 rem leave the blocking directory alone.
 set "DEST=%TESTROOT%\install-dest"
 mkdir "%DEST%\GTAVI-Restoration.asi" 2>nul
+rem A real Larp\mods always has one of these; the guard must not fire here.
+echo dummy>"%DEST%\Kerosene.asi"
 call :install "%DEST%"
 if not errorlevel 1 (
     echo [FAIL] selftest: install reported success with a blocked ASI path
@@ -292,6 +301,20 @@ if not errorlevel 1 (
 )
 if exist "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" (
     echo [FAIL] selftest: failed install left a newly created CSV behind
+    goto selftest_end
+)
+
+rem A destination that is not Larp\mods (no Kerosene.asi or ViceHook.dll) must
+rem be refused before the first mkdir, not reported as a successful install.
+set "DEST=%TESTROOT%\wrong-root"
+mkdir "%DEST%" 2>nul
+call :install "%DEST%"
+if not errorlevel 1 (
+    echo [FAIL] selftest: install accepted a folder that is not Larp\mods
+    goto selftest_end
+)
+if exist "%DEST%\Kerosene" (
+    echo [FAIL] selftest: refused install still created folders
     goto selftest_end
 )
 
@@ -303,7 +326,7 @@ if not errorlevel 1 (
     goto selftest_end
 )
 
-echo [PASS] deploy self-test: sentinel kept, repeat ok, tamper caught, missing input refused
+echo [PASS] deploy self-test: sentinel kept, repeat ok, tamper caught, wrong root refused, missing input refused
 set "STAGE=%STAGE_SAVED%"
 exit /b 0
 
