@@ -136,6 +136,16 @@ observed:6
 | Call refused | road node or handle table | which refusal string; `handle table is full` means slots |
 | Car spawned facing the player | heading plumbing | the adapter still reads the player heading |
 
+### Review
+
+Independent review (build-pr, three rounds) returned **PASS** on 2026-12-15 for
+candidate `8b9589f`, ASI `057d46d2...032e09`. Round 1 blocked on four defects
+(intent could mint money, wallet poison primary, destination-derived manifest,
+install docs); round 2 blocked on a stale artefact lineage caused by the probe
+harness's mtime restoration. Both mechanisms are fixed and re-verified from the
+build timestamps, not just from the commit messages. Accepted debt unchanged:
+`garage.cpp` size.
+
 ### Status
 
 **Live run: NOT RUN.** Everything above is headless proof plus a staged tree.
