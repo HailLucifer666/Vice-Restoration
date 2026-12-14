@@ -83,7 +83,7 @@ checkpoint.
 ## Leonida first-launch candidate — 2026-12-15
 
 Baseline 2026-12-14: 106/106 tests (1655 checks), `main @ 4c37190`, branch
-`leonida/0-harness`. Candidate: branch `leonida/7-review-fixes` @ `a0449bf`,
+`leonida/0-harness`. Candidate: branch `leonida/7-review-fixes` @ `8b9589f`,
 **164/164 tests (2127 checks)**, 54/54 scripted probes, `cmake\deploy.bat --self-test` PASS.
 
 Artefacts (staged, never installed into the game folder):
