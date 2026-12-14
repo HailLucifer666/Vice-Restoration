@@ -1,0 +1,86 @@
+{
+  "project": "GTA VI Restoration addon — Leonida first launch",
+  "created": "2026-12-14",
+  "owner": "operator (Arghya)",
+  "source_plan": "docs/LEONIDA_FIRST_LAUNCH.md (v2, codex/leonida-plan @ 4d47eb3)",
+  "buildCmd": "cmake\\test.bat",
+  "testCmd": "build\\dist\\gtavi_tests.exe",
+  "gate": "cmake\\test.bat exits 0 with no FAIL line, plus the deploy staging test. one-shot's scripts/verify.mjs is Node-only and does not fit this CMake/MSVC project; that substitution is deliberate and recorded here.",
+  "assumptions": [
+    "Live install into F:\\GTA VI\\larp-v1.3.0-windows-FULL\\Larp is NOT authorised; slice 5 stops at a verified staging tree.",
+    "Slices stack as branches; no merge, push or tag without the operator.",
+    "Third property id `safehouse.leonida_keys` keeps its permanent key and points at L2731 Vercetti Estate (operator decision, 2026-12-14).",
+    "Purchase-intent crash record is in scope.",
+    "The 106-test baseline of 2026-12-14 is the floor; every later slice may add tests but may not delete one without naming it here."
+  ],
+  "acceptance": [
+    {
+      "id": "A1-harness",
+      "criterion": "The suite exercises the production wiring order (Wiring::Build then Init) at least once, and a refused folder detaches every service.",
+      "check": "build\\dist\\gtavi_tests.exe (Wiring_RefusesFolderDetachesEveryService, Wiring_InstallsRealObjectsAndLoadsWalletFromDisk, Wiring_RefusedRebuildDoesNotLeaveStalePointers)"
+    },
+    {
+      "id": "A2-restart",
+      "criterion": "A paid garage and car survive a full object teardown and a fresh Instance.Init over the same directory, with no manual LoadState and no second charge.",
+      "check": "build\\dist\\gtavi_tests.exe (Init_RestoresPaidGarageAndCar)"
+    },
+    {
+      "id": "A3-recovery",
+      "criterion": "A truncated-but-non-empty primary recovers from .bak; only both-fail latches corrupt; an oversized read is TooLarge, never a parsed prefix.",
+      "check": "build\\dist\\gtavi_tests.exe (Persistence_*, Garage_152_* recovery tests)"
+    },
+    {
+      "id": "A4-money",
+      "criterion": "A purchase interrupted between wallet debit and ledger commit is refunded exactly once on the next launch, and a refund failure is reported and blocks purchases.",
+      "check": "build\\dist\\gtavi_tests.exe (Intent_*, Refund_*)"
+    },
+    {
+      "id": "A5-locations",
+      "criterion": "The three properties come from data/leonida/locations.csv, match the pinned upstream rows, and proximity uses the 40 m horizontal band.",
+      "check": "build\\dist\\gtavi_tests.exe (Leonida_*, Proximity_*)"
+    },
+    {
+      "id": "A6-catalogue",
+      "criterion": "Twelve real models are priced from data/leonida/catalogue.csv; an unknown model token refuses before any spawn call.",
+      "check": "build\\dist\\gtavi_tests.exe (Catalogue_*, Delivery_UnknownModel*)"
+    },
+    {
+      "id": "A7-delivery",
+      "criterion": "Road spawn carries the node's heading into the spawn call; the adapter no longer reads the player's heading; the 10-40 m band and finite-output checks hold.",
+      "check": "build\\dist\\gtavi_tests.exe (RoadSpawn_*)"
+    },
+    {
+      "id": "A8-clock",
+      "criterion": "ToClockMinutes pins 0/5.5/23.99/-0.5/25 and the adapter calls CLOCK::SET_CLOCK_TIME with the computed hour/minute.",
+      "check": "build\\dist\\gtavi_tests.exe (Clock_*)"
+    },
+    {
+      "id": "A9-handles",
+      "criterion": "The entity handle table frees a slot on release; eight cycles then a ninth delivery succeeds.",
+      "check": "build\\dist\\gtavi_tests.exe (HandleTable_*)"
+    },
+    {
+      "id": "A10-deploy",
+      "criterion": "cmake\\deploy.bat stages the ASI and two CSVs, verifies three SHA-256s, rolls back on failure, and never deletes the addon directory.",
+      "check": "cmake\\deploy.bat --stage build\\stage\\mods (disposable-tree test)"
+    },
+    {
+      "id": "A11-claims",
+      "criterion": "The startup native-gap count is computed (or the line is deleted) and README no longer claims it appears in the self-test row.",
+      "check": "grep -n \"native gaps\" README.md tests/test_main.cpp"
+    },
+    {
+      "id": "A12-live",
+      "criterion": "Two-launch acceptance in game: $61,000 after Banner $30,000 + Futo $9,000, garage owned and the same car deliverable once after a full restart.",
+      "check": "operator run, recorded as observed: lines in one-shot-work/PROGRESS.md — NOT executed by this run"
+    }
+  ],
+  "deliverables": [
+    "gtavi-addon/data/leonida/locations.csv",
+    "gtavi-addon/data/leonida/catalogue.csv",
+    "gtavi-addon/src/features/clock.h/.cpp",
+    "gtavi-addon/src/game/handle_table.h",
+    "gtavi-addon/cmake/deploy.bat",
+    "gtavi-addon/one-shot-work/PROGRESS.md"
+  ]
+}

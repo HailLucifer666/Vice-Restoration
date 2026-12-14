@@ -155,6 +155,80 @@ struct NoDataRig {
     gta6::features::Restoration& node() { return *instance.restoration(); }
 };
 
+// ---- production wiring -----------------------------------------------------
+// The rigs above inject fakes and call Init directly. That is the right shape
+// for logic tests, and it is also the shape the game never runs: production
+// calls Wiring::Build first (src/addon.cpp:54). Anything that proves startup,
+// restart or on-disk state must use WiredRig, or it proves the fake.
+std::string ScratchRoot(const char* name) {
+    return std::string(GTAVI_SOURCE_DIR) + "\\build\\test-tmp\\" + name;
+}
+
+// Removes any previous run's scratch folder and returns its path.
+std::string FreshScratch(const char* name) {
+    namespace fs = std::filesystem;
+    const std::string root = ScratchRoot(name);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return root;
+}
+
+void WriteFixtureFile(const std::string& path, const char* text) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr) return;
+    const std::size_t n = std::strlen(text);
+    if (n != 0 && std::fwrite(text, 1, n, f) != n) {
+        std::fclose(f);
+        return;
+    }
+    std::fclose(f);
+}
+
+// The same four rows the in-memory stand-in table carries, so the catalogue the
+// ledger builds is identical under either rig. vehicles.txt sits two levels
+// above the addon data folder, exactly as Kerosene installs it.
+constexpr const char* kFixtureVehicles =
+    "Super|cheetah\n"
+    "Sports|sultan\n"
+    "Motorcycles & Bicycles|bati\n"
+    "Coupes & Sedans|tailgater\n";
+
+std::string PrepareDataDir(const std::string& root) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string dir = root + "\\addons\\com.classicgta.gtavi-restoration\\";
+    fs::create_directories(dir, ec);
+    WriteFixtureFile(root + "\\vehicles.txt", kFixtureVehicles);
+    return dir;
+}
+
+// A started instance that reaches the same wiring production reaches: Kerosene
+// grants a real folder, Wiring::Build installs FilePersistence, the real Wallet
+// and the model table, and only then Instance::Init runs. `root` is passed in
+// so a restart test can build a second rig over the first one's files.
+struct WiredRig {
+    explicit WiredRig(const std::string& root) {
+        const std::string dir = PrepareDataDir(root);
+        kerosene.data_dir = dir;
+
+        // Production hands Build a services struct with the three data slots
+        // empty; only the game seam is populated.
+        world.services.economy = nullptr;
+        world.services.persistence = nullptr;
+        world.services.catalog = nullptr;
+
+        const gta6::ports::Services built = wiring.Build(&kerosene.api, world.services);
+        instance.Init(&kerosene.api, built);
+    }
+
+    gta6::features::Restoration& node() { return *instance.restoration(); }
+
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    gta6::addon::Wiring wiring;
+    gta6::addon::Instance instance;
+};
+
 }  // namespace
 
 // ---- identity --------------------------------------------------------------
@@ -1039,7 +1113,7 @@ TEST(Garage_148_ClaimWithInsufficientFundsChangesNothing) {
     CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
 }
 
-TEST(Garage_149_RestartNormalisesOutToStoredAndNeverCharges) {
+TEST(LoadState_DoesNotCharge_OnHandCopiedFiles) {
     Rig rig;
     rig.economy.cash = 1000000;
     rig.node().garage().TryBuyGarage("garage.port_gellhorn");
@@ -1667,6 +1741,94 @@ TEST(Init_BuyVehicleOffersRealModelsWhenTheTableLoads) {
         CHECK(item->description.find("Real Leonida models") != std::string::npos);
         CHECK(item->description.find("Prices are placeholders") != std::string::npos);
     }
+}
+
+// ---- production wiring -----------------------------------------------------
+// Probes, run 2026-12-14, both green BEFORE these tests existed and now red:
+//   (a) deleting the three `base.* = nullptr` lines in Wiring::Build's refusal
+//       branch -> Wiring_RefusedRebuildDoesNotLeaveStalePointers (3 failures);
+//   (b) replacing `wallet_.Load()` with `false` ->
+//       Wiring_InstallsRealObjectsAndLoadsWalletFromDisk (balance 0, wanted 61000).
+// The first test's base is already empty, so it alone would not have caught (a);
+// the rebuild test is the one that reaches the detach code.
+
+TEST(Wiring_RefusesFolderDetachesEveryService) {
+    fake::FakeKerosene kerosene;
+    kerosene.fail_get_data_dir = true;
+    fake::World world;
+    world.services.economy = nullptr;
+    world.services.persistence = nullptr;
+    world.services.catalog = nullptr;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services built = wiring.Build(&kerosene.api, world.services);
+
+    CHECK(built.persistence == nullptr);
+    CHECK(built.economy == nullptr);
+    CHECK(built.catalog == nullptr);
+    CHECK(!built.capabilities.persistence);
+    CHECK(!built.capabilities.economy);
+}
+
+TEST(Wiring_InstallsRealObjectsAndLoadsWalletFromDisk) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("wiring_real");
+    const std::string dir = PrepareDataDir(root);
+    WriteFixtureFile(dir + "wallet.dat",
+                     "WALLET_SCHEMA=1\nBALANCE=61000\nSPENT=30000\nEARNED=100000\n");
+
+    fake::FakeKerosene kerosene;
+    kerosene.data_dir = dir;
+    fake::World world;
+    world.services.economy = nullptr;
+    world.services.persistence = nullptr;
+    world.services.catalog = nullptr;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services built = wiring.Build(&kerosene.api, world.services);
+
+    // The real objects, not the fake the logic rig injects.
+    CHECK(built.persistence == &wiring.persistence());
+    CHECK(built.economy == &wiring.wallet());
+    CHECK_EQ(wiring.wallet().Balance(), 61000);
+    CHECK(built.catalog == &wiring.catalog());
+    CHECK(wiring.catalog().Ready());
+    CHECK(built.capabilities.persistence);
+    CHECK(built.capabilities.economy);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(Wiring_RefusedRebuildDoesNotLeaveStalePointers) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("wiring_stale");
+    const std::string dir = PrepareDataDir(root);
+
+    fake::FakeKerosene kerosene;
+    kerosene.data_dir = dir;
+    fake::World world;
+    world.services.economy = nullptr;
+    world.services.persistence = nullptr;
+    world.services.catalog = nullptr;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services first = wiring.Build(&kerosene.api, world.services);
+    CHECK(first.economy != nullptr);
+    CHECK(first.persistence != nullptr);
+
+    // Kerosene can refuse on a re-init where it granted before. Feeding the
+    // previous result back is that case: the refusal must detach it.
+    kerosene.fail_get_data_dir = true;
+    const gta6::ports::Services second = wiring.Build(&kerosene.api, first);
+    CHECK(second.persistence == nullptr);
+    CHECK(second.economy == nullptr);
+    CHECK(second.catalog == nullptr);
+    CHECK(!second.capabilities.persistence);
+    CHECK(!second.capabilities.economy);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
 }
 
 // ---- persistence backup ----------------------------------------------------
