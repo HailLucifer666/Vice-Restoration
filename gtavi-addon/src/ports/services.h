@@ -76,6 +76,16 @@ struct IPlayerService {
     virtual void ClearCriminalProfileHeat() = 0;
 };
 
+// A road node and the direction traffic faces there. Position and heading travel
+// together: recomputing the heading from the player at spawn time is what made
+// every delivered car face the wrong way.
+struct RoadSpawn {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float heading = 0.0f;  // degrees, the game's convention
+};
+
 // ---- ICarTheftAdapter ------------------------------------------------------
 // The vehicle half. PV/garage methods land here in Phase 2.
 struct IVehicleService {
@@ -103,10 +113,10 @@ struct IVehicleService {
 
     virtual bool IsVehicleAliveWithModel(int vehicle_handle, const char* model_id) = 0;
     virtual bool GetVehiclePosition(int vehicle_handle, float* x, float* y, float* z) = 0;
-    virtual bool TryGetRoadSpawnNearPlayer(float min_distance, float max_distance, float* x,
-                                          float* y, float* z) = 0;
-    virtual bool SpawnPersonalVehicle(const char* model_id, float x, float y, float z,
-                                     int* out_handle) = 0;
+    virtual bool TryGetRoadSpawnNearPlayer(float min_distance, float max_distance,
+                                          RoadSpawn* out) = 0;
+    virtual bool SpawnPersonalVehicle(const char* model_id, const RoadSpawn& spawn,
+                                      int* out_handle) = 0;
     virtual bool TryGetCurrentPlayerVehicleInfo(int* out_handle, char* model_out,
                                                std::size_t model_capacity, bool* out_is_bike) = 0;
     // Ownership-aware cleanup. Deleting a borrowed or tracked entity is a bug, so

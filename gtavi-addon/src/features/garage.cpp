@@ -604,13 +604,13 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
                     "Delivery unavailable: this game build cannot spawn vehicles.");
     }
 
-    float x = 0, y = 0, z = 0;
-    if (!v->TryGetRoadSpawnNearPlayer(10.0f, 40.0f, &x, &y, &z)) {
+    ports::RoadSpawn spawn;
+    if (!v->TryGetRoadSpawnNearPlayer(10.0f, 40.0f, &spawn)) {
         return Fail(OpStatus::SpawnFailed, "No clear road nearby; move to a street and retry.");
     }
 
     int handle = 0;
-    if (!v->SpawnPersonalVehicle(chosen->model_id, x, y, z, &handle) || handle <= 0) {
+    if (!v->SpawnPersonalVehicle(chosen->model_id, spawn, &handle) || handle <= 0) {
         return Fail(OpStatus::SpawnFailed, "The engine refused the spawn; see ViceHook.log.");
     }
 

@@ -1,10 +1,13 @@
 #include "game/vicehook_game.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 
 #include "data/model_catalog.h"
+#include "features/clock.h"
+#include "game/road_probe.h"
 
 // The only file in the project that includes the ViceHook SDK.
 #include "main.h"
@@ -262,23 +265,55 @@ struct VehicleImpl final : ports::IVehicleService {
         return true;
     }
 
-    bool TryGetRoadSpawnNearPlayer(float /*min_distance*/, float /*max_distance*/, float* x,
-                                  float* y, float* z) override {
-        // NOT a road query: this offsets from the player along their facing. A
-        // real implementation needs a ground/road probe that is not confirmed on
-        // this build. Labelled so nobody mistakes it for one.
-        if (x == nullptr || y == nullptr || z == nullptr) return false;
+    bool TryGetRoadSpawnNearPlayer(float min_distance, float max_distance,
+                                   ports::RoadSpawn* out) override {
+        if (out == nullptr) return false;
         const Entity ped = PlayerPed();
-        if (!ped.valid()) return false;
+        if (!ped.valid()) {
+            LogOnce("restoration: road probe: no player");
+            return false;
+        }
+
         const Vector3 p = ENTITY::GET_ENTITY_COORDS(ped, 1);
         const Vector3 f = ENTITY::GET_ENTITY_FORWARD_VECTOR(ped);
-        *x = p.x + f.x * 12.0f;
-        *y = p.y + f.y * 12.0f;
-        *z = p.z;
+        // Probe 12 m ahead: the node nearest the player is sometimes the one
+        // under their feet, which has no useful heading.
+        const Vector3 probe{p.x + f.x * 12.0f, p.y + f.y * 12.0f, p.z, 0.0f};
+
+        // Kerosene's exact call shape (vehicles.cpp:186-190): two 16-byte
+        // aligned float buffers, node type 1, 3 m search, no driving side. The
+        // header types the out-params as Any because the SDK cannot say.
+        alignas(16) float pos[8] = {};
+        alignas(16) float hdg[4] = {};
+        const BOOL found = PATHFIND::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING(
+            probe, reinterpret_cast<Any>(pos), reinterpret_cast<Any>(hdg), 1, 3.0f, FALSE);
+        if (found == FALSE) {
+            LogOnce("restoration: road probe: no vehicle node within 3 m of the probe point");
+            return false;
+        }
+
+        ports::RoadSpawn spawn;
+        spawn.x = pos[0];
+        spawn.y = pos[1];
+        spawn.z = pos[2];
+        float heading = hdg[0];
+        // GTA returns radians on some builds and degrees on others; Kerosene
+        // uses the same magnitude test (vehicles.cpp).
+        if (std::isfinite(heading) && std::fabs(heading) <= 6.3f) heading *= 0.0174533f;
+        spawn.heading = heading;
+
+        const char* reason = nullptr;
+        if (!AcceptRoadSpawn(p.x, p.y, spawn, min_distance, max_distance, &reason)) {
+            char line[192];
+            std::snprintf(line, sizeof line, "restoration: road probe refused: %s", reason);
+            LogOnce(line);
+            return false;
+        }
+        *out = spawn;
         return true;
     }
 
-    bool SpawnPersonalVehicle(const char* model_id, float x, float y, float z,
+    bool SpawnPersonalVehicle(const char* model_id, const ports::RoadSpawn& spawn,
                               int* out_handle) override {
         if (out_handle == nullptr) return false;
         std::uint64_t key = 0;
@@ -311,11 +346,12 @@ struct VehicleImpl final : ports::IVehicleService {
             return false;
         }
 
-        const Entity ped = PlayerPed();
-        const float heading = ped.valid() ? ENTITY::GET_ENTITY_HEADING(ped) : 0.0f;
+        // The road node's heading is the direction traffic faces there. Reading
+        // the player's heading here instead made every delivered car face the
+        // player, which looked like a spawn bug and was a plumbing bug.
         Vehicle vehicle{};
-        const Vector3 pos{x, y, z, 0.0f};
-        const BOOL made = spawnVehicle(key, pos, heading, &vehicle);
+        const Vector3 pos{spawn.x, spawn.y, spawn.z, 0.0f};
+        const BOOL made = spawnVehicle(key, pos, spawn.heading, &vehicle);
         vh::invoke<void>(kSetModelNoLongerNeeded, key);
         if (made == FALSE || !vehicle.valid()) {
             LogOnce(
@@ -442,7 +478,21 @@ struct WorldImpl final : ports::IWorldService {
         if (!ped.valid()) return false;
         return INTERIOR::GET_INTERIOR_FROM_ENTITY(ped) != 0;
     }
-    void SetClockHours(double) override { LogOnce("restoration: SetClockHours not wired yet"); }
+    void SetClockHours(double hours) override {
+        int minutes = 0;
+        if (!features::ToClockMinutes(hours, &minutes)) {
+            LogOnce("restoration: clock refused: the requested hour is not finite");
+            return;
+        }
+        const int h = minutes / 60;
+        const int m = minutes % 60;
+        CLOCK::SET_CLOCK_TIME(h, m, 0, FALSE);
+        // Always logged, and not through LogOnce: the acceptance run reads this
+        // line to prove the clock call happened at all.
+        char line[96];
+        std::snprintf(line, sizeof line, "restoration: clock set to %02d:%02d", h, m);
+        logLine(line);
+    }
 };
 
 struct BlipStub final : ports::IBlipService {

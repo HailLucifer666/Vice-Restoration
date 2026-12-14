@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,8 +23,10 @@
 #include "data/model_catalog.h"
 #include "fake_kerosene.h"
 #include "fakes.h"
+#include "features/clock.h"
 #include "features/restoration.h"
 #include "features/wallet.h"
+#include "game/road_probe.h"
 #include "kerosene/pages.h"
 #include "kerosene/persistence.h"
 #include "wiring.h"
@@ -338,6 +341,7 @@ TEST(Init_CreatesOnePageWithTheDocumentedRows) {
         "Switches", "Restoration Enabled", "Instant Car Theft",
         "Classic Wanted + Pay 'n' Spray", "Pocket Arsenal + Safe-Zone",
         "Actions", "Grant Pocket Arsenal", "Pay 'n' Spray Bribe ($500)",
+        "World", "Set Morning (07:00)", "Set Sunset (19:00)",
         "Garages", "Garage Status",
         "Buy Port Gellhorn Garage ($30,000)",
         "Buy Leonida Keys Safehouse ($150,000)",
@@ -1701,6 +1705,157 @@ TEST(Page_ListsEveryBundledCatalogueRow) {
     const fake::ItemRecord* list = kerosene.Find(gta6::kerosene::labels::kBuyVehicle);
     CHECK(list != nullptr);
     if (list != nullptr) CHECK_EQ(list->raw_option_count, static_cast<uint32_t>(12));
+}
+
+// ---- road delivery and clock -----------------------------------------------
+// Probes, run 2026-12-14, each diff-verified then restored:
+//   (a) adapter reads the player heading again -> Adapter_SpawnUsesTheRoadHeadingNotThePlayers
+//   (b) ledger zeroes the node heading         -> RoadSpawn_CarriesTheNodeHeadingIntoTheSpawnCall
+//   (c) max distance unenforced                -> RoadProbe_AcceptsOnlyTheTenToFortyMetreBand
+//   (d) non-finite outputs accepted            -> RoadProbe_AcceptsOnlyTheTenToFortyMetreBand
+//   (e) clock accepts a non-finite hour        -> Clock_ToClockMinutesWrapsAndFloors
+//   (f) clock row never reaches the service    -> Page_ClockRowsCallTheWorldService
+
+TEST(RoadProbe_AcceptsOnlyTheTenToFortyMetreBand) {
+    auto accepted = [](float offset) -> bool {
+        gta6::ports::RoadSpawn spawn;
+        spawn.x = offset;
+        spawn.y = 0.0f;
+        spawn.z = 0.0f;
+        spawn.heading = 90.0f;
+        const char* reason = nullptr;
+        return gta6::game::AcceptRoadSpawn(0.0f, 0.0f, spawn, 10.0f, 40.0f, &reason);
+    };
+    CHECK(!accepted(9.99f));
+    CHECK(accepted(10.0f));
+    CHECK(accepted(40.0f));
+    CHECK(!accepted(40.01f));
+
+    // A native can return true with garbage in the buffers. Refuse those before
+    // a car is created on them.
+    gta6::ports::RoadSpawn bad;
+    bad.x = std::numeric_limits<float>::quiet_NaN();
+    bad.y = 20.0f;
+    bad.heading = 90.0f;
+    const char* reason = nullptr;
+    CHECK(!gta6::game::AcceptRoadSpawn(0.0f, 0.0f, bad, 10.0f, 40.0f, &reason));
+    CHECK(reason != nullptr);
+
+    gta6::ports::RoadSpawn bad_heading;
+    bad_heading.x = 20.0f;
+    bad_heading.heading = std::numeric_limits<float>::infinity();
+    CHECK(!gta6::game::AcceptRoadSpawn(0.0f, 0.0f, bad_heading, 10.0f, 40.0f, &reason));
+}
+
+TEST(RoadSpawn_CarriesTheNodeHeadingIntoTheSpawnCall) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+
+    rig.world.vehicle.px = 120.0f;
+    rig.world.vehicle.py = -190.0f;
+    rig.world.vehicle.pz = 30.0f;
+    rig.world.vehicle.road_heading = 110.0f;
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+
+    CHECK_EQ(rig.world.vehicle.road_calls, 1);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 1);
+    CHECK_EQ(rig.world.vehicle.last_spawn.heading, 110.0f);
+    CHECK_EQ(rig.world.vehicle.last_spawn.x, 120.0f);
+    CHECK_EQ(rig.world.vehicle.last_spawn.y, -190.0f);
+    CHECK_EQ(rig.world.vehicle.last_spawn.z, 30.0f);
+}
+
+TEST(RoadSpawn_RefusalLeavesWalletAndRecordUntouched) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    const int cash_before = rig.economy.cash;
+
+    rig.world.vehicle.road_ok = false;
+    const auto refused = rig.node().garage().TryCallPersonalVehicle();
+    CHECK_EQ(refused.status, gta6::features::OpStatus::SpawnFailed);
+    CHECK(std::strstr(refused.message, "No clear road") != nullptr);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
+    CHECK_EQ(rig.economy.cash, cash_before);
+    CHECK(!rig.node().garage().HasActiveOut());
+    const auto* record = rig.node().garage().RecordAt(0);
+    CHECK(record != nullptr);
+    if (record != nullptr) CHECK_EQ(record->state, gta6::features::VehicleState::Stored);
+
+    rig.world.vehicle.road_ok = true;
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 1);
+}
+
+TEST(Adapter_SpawnUsesTheRoadHeadingNotThePlayers) {
+    // The adapter cannot run headlessly. This is the source-level guard that the
+    // player-heading re-read has not crept back into the spawn function, and it
+    // refuses loudly if the function boundaries move.
+    const std::string path =
+        std::string(GTAVI_SOURCE_DIR) + "\\src\\game\\vicehook_game.cpp";
+    const std::string src = ReadWholeFile(path);
+    CHECK(!src.empty());
+    const std::size_t start = src.find("bool SpawnPersonalVehicle(");
+    const std::size_t end = src.find("bool TryGetCurrentPlayerVehicleInfo(", start);
+    CHECK(start != std::string::npos);
+    CHECK(end != std::string::npos);
+    if (start == std::string::npos || end == std::string::npos) return;
+
+    const std::string body = src.substr(start, end - start);
+    CHECK(body.find("GET_ENTITY_HEADING") == std::string::npos);
+    CHECK(body.find("spawn.heading") != std::string::npos);
+}
+
+TEST(Clock_ToClockMinutesWrapsAndFloors) {
+    int minutes = -1;
+    CHECK(gta6::features::ToClockMinutes(0.0, &minutes));
+    CHECK_EQ(minutes, 0);
+    CHECK(gta6::features::ToClockMinutes(5.5, &minutes));
+    CHECK_EQ(minutes, 330);
+    CHECK(gta6::features::ToClockMinutes(23.99, &minutes));
+    CHECK_EQ(minutes, 1439);
+    CHECK(gta6::features::ToClockMinutes(-0.5, &minutes));
+    CHECK_EQ(minutes, 1410);
+    CHECK(gta6::features::ToClockMinutes(25.0, &minutes));
+    CHECK_EQ(minutes, 60);
+
+    CHECK(!gta6::features::ToClockMinutes(std::numeric_limits<double>::quiet_NaN(), &minutes));
+    CHECK(!gta6::features::ToClockMinutes(std::numeric_limits<double>::infinity(), &minutes));
+    CHECK(!gta6::features::ToClockMinutes(12.0, nullptr));
+}
+
+TEST(Page_ClockRowsCallTheWorldService) {
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    fake::WorldService clock;
+    Economy economy;
+    world.services.economy = &economy;
+    world.services.world = &clock;
+    world.services.capabilities.economy = true;
+    world.services.capabilities.world = true;
+
+    gta6::addon::Instance instance;
+    CHECK_EQ(instance.Init(&kerosene.api, world.services), static_cast<int32_t>(KEROSENE_OK));
+
+    kerosene.Press(gta6::kerosene::labels::kMorning);
+    CHECK_EQ(clock.sets, 1);
+    CHECK_EQ(clock.last_hours, 7.0);
+    kerosene.Press(gta6::kerosene::labels::kSunset);
+    CHECK_EQ(clock.sets, 2);
+    CHECK_EQ(clock.last_hours, 19.0);
+}
+
+TEST(Page_ClockRowsRefuseWhenTheWorldSeamIsMissing) {
+    Rig rig;  // services.world is null
+    rig.kerosene.Press(gta6::kerosene::labels::kMorning);
+    bool showed = false;
+    for (const std::string& message : rig.kerosene.notifications) {
+        if (message.find("Clock unavailable") != std::string::npos) showed = true;
+    }
+    CHECK(showed);
 }
 
 // ---- startup restore -------------------------------------------------------

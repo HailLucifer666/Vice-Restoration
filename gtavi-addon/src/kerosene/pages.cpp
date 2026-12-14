@@ -163,6 +163,21 @@ void OnBribe(void* user) {
     Notify(c, r->wanted().last_message());
 }
 
+void SetClockTo(void* user, double hours) {
+    PageContext* c = Ctx(user);
+    features::Restoration* r = R(user);
+    if (r == nullptr) return;
+    ports::IWorldService* world = r->services().world;
+    if (world == nullptr) {
+        Notify(c, "Clock unavailable: the world seam is not wired.");
+        return;
+    }
+    world->SetClockHours(hours);
+}
+
+void OnMorning(void* user) { SetClockTo(user, 7.0); }
+void OnSunset(void* user) { SetClockTo(user, 19.0); }
+
 // One row per property, resolved from the definition at the moment it is
 // pressed. The context carries an index, never a content id the page may have
 // copied from stale data.
@@ -437,6 +452,13 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
     h.action_bribe =
         api.AddAction(h.root, labels::kBribe,
                       "Charge $500 to clear your stars and Criminal Profile Heat.", &OnBribe, context);
+
+    // ---- world -------------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionWorld);
+    api.AddAction(h.root, labels::kMorning,
+                  "Sets the in-game clock to 07:00 and logs the time it set.", &OnMorning, context);
+    api.AddAction(h.root, labels::kSunset,
+                  "Sets the in-game clock to 19:00 and logs the time it set.", &OnSunset, context);
 
     // ---- garage ------------------------------------------------------------
     api.AddHeader(h.root, labels::kSectionGarage);

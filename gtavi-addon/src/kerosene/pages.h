@@ -83,6 +83,10 @@ inline constexpr const char* kSectionActions = "Actions";
 inline constexpr const char* kGrantArsenal = "Grant Pocket Arsenal";
 inline constexpr const char* kBribe = "Pay 'n' Spray Bribe ($500)";
 
+inline constexpr const char* kSectionWorld = "World";
+inline constexpr const char* kMorning = "Set Morning (07:00)";
+inline constexpr const char* kSunset = "Set Sunset (19:00)";
+
 inline constexpr const char* kSectionGarage = "Garages";
 inline constexpr const char* kGarageStatus = "Garage Status";
 inline constexpr const char* kBuyVehicle = "Buy Vehicle";

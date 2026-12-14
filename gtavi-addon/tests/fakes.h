@@ -124,6 +124,9 @@ struct Vehicle final : gta6::ports::IVehicleService {
     int spawn_handle = 600;
     float px = 0.0f, py = 0.0f, pz = 0.0f;
     bool road_ok = true;
+    float road_heading = 0.0f;               // what the "road node" says
+    gta6::ports::RoadSpawn last_spawn{};     // what the spawn call received
+    int road_calls = 0;
     bool in_vehicle = false;
     int current_vehicle = 0;
     std::string current_model = "sultan";
@@ -142,13 +145,19 @@ struct Vehicle final : gta6::ports::IVehicleService {
         *x = px; *y = py; *z = pz;
         return true;
     }
-    bool TryGetRoadSpawnNearPlayer(float, float, float* x, float* y, float* z) override {
-        if (!road_ok) return false;
-        *x = px; *y = py; *z = pz;
+    bool TryGetRoadSpawnNearPlayer(float, float, gta6::ports::RoadSpawn* out) override {
+        ++road_calls;
+        if (!road_ok || out == nullptr) return false;
+        out->x = px;
+        out->y = py;
+        out->z = pz;
+        out->heading = road_heading;
         return true;
     }
-    bool SpawnPersonalVehicle(const char*, float, float, float, int* out_handle) override {
+    bool SpawnPersonalVehicle(const char*, const gta6::ports::RoadSpawn& spawn,
+                              int* out_handle) override {
         ++spawn_calls;
+        last_spawn = spawn;
         if (!spawn_ok) return false;
         *out_handle = spawn_handle;
         return true;
@@ -280,8 +289,19 @@ struct Weapon final : gta6::ports::IWeaponService {
     }
 };
 
-struct Notify final : gta6::ports::INotify {
-    std::vector<std::string> shown;
+struct WorldService final : gta6::ports::IWorldService {
+    bool interior = false;
+    int sets = 0;
+    double last_hours = -1.0;
+
+    bool IsInterior() override { return interior; }
+    void SetClockHours(double hours) override {
+        ++sets;
+        last_hours = hours;
+    }
+};
+
+struct Notify final : gta6::ports::INotify {    std::vector<std::string> shown;
     std::vector<std::string> logged;
 
     void Show(const char* utf8) override {

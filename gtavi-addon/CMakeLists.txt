@@ -67,6 +67,7 @@ add_library(restoration_core STATIC
     src/features/arsenal.cpp
     src/features/blackjack.cpp
     src/features/car_theft.cpp
+    src/features/clock.cpp
     src/features/garage.cpp
     src/features/restoration.cpp
     src/features/stocks.cpp
