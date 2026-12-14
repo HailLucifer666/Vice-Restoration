@@ -151,15 +151,30 @@ struct PlayerImpl final : ports::IPlayerService {
 // ---- Vehicles -------------------------------------------------------------
 
 struct VehicleImpl final : ports::IVehicleService {
+    // Cars the player enters come and go, and every distinct one used to keep a
+    // handle for the life of the process: ordinary car theft exhausted the
+    // eight-slot table and personal-vehicle delivery began refusing. Only a slot
+    // this object allocated is released — one the garage owns (its delivered car,
+    // or an id that already existed) is left alone.
+    int Track(const Entity& entity) {
+        if (!entity.valid()) return 0;
+        const int existing = g_handles.Find(entity);
+        if (existing != 0) return existing;
+        if (target_owned_ && target_id_ != 0) g_handles.Release(target_id_);
+        target_id_ = g_handles.Allocate(entity);
+        target_owned_ = target_id_ != 0;
+        return target_id_;
+    }
+
     int GetTargetVehicleHandle() override {
         const Entity ped = PlayerPed();
         if (!ped.valid()) return 0;
 
         const Entity entering = PED::GET_VEHICLE_PED_IS_ENTERING(ped, 0);
-        if (entering.valid() && ENTITY::DOES_ENTITY_EXIST(entering)) return ToId(entering);
+        if (entering.valid() && ENTITY::DOES_ENTITY_EXIST(entering)) return Track(entering);
 
         const Entity using_ = PED::GET_VEHICLE_PED_IS_USING(ped, 0);
-        if (using_.valid() && ENTITY::DOES_ENTITY_EXIST(using_)) return ToId(using_);
+        if (using_.valid() && ENTITY::DOES_ENTITY_EXIST(using_)) return Track(using_);
         return 0;
     }
 
@@ -200,7 +215,7 @@ struct VehicleImpl final : ports::IVehicleService {
     int PlayerVehicle() override {
         const Entity ped = PlayerPed();
         if (!ped.valid()) return 0;
-        return ToId(PED::GET_VEHICLE_PED_IS_USING(ped, 0));
+        return Track(PED::GET_VEHICLE_PED_IS_USING(ped, 0));
     }
 
     bool IsPlayerOccupyingVehicle(int vehicle_handle) override {
@@ -226,7 +241,10 @@ struct VehicleImpl final : ports::IVehicleService {
         if (!v.valid() || !ENTITY::DOES_ENTITY_EXIST(v)) return false;
         if (model_id == nullptr || model_id[0] == '\0') return true;
         std::uint64_t want = 0;
-        if (!data::ParseModelId(model_id, &want) || want == 0) return false;
+        // Through the table when one is installed: the spawn used its key, which
+        // for an explicit third-column row is not MurmurHash3(name). Deriving the
+        // hash here deleted a correctly spawned car and blamed the engine.
+        if (!data::ResolveExpectedKey(g_catalog, model_id, &want) || want == 0) return false;
         // GET_ENTITY_MODEL returns the game's 64-bit key. The SDK header types it
         // Hash (32-bit) and ENTITY::GET_ENTITY_MODEL would therefore truncate it
         // — that truncation is the handle-recycling hole C# test 169 covers.
@@ -277,11 +295,10 @@ struct VehicleImpl final : ports::IVehicleService {
         spawn.x = pos[0];
         spawn.y = pos[1];
         spawn.z = pos[2];
-        float heading = hdg[0];
-        // GTA returns radians on some builds and degrees on others; Kerosene
-        // uses the same magnitude test (vehicles.cpp).
-        if (std::isfinite(heading) && std::fabs(heading) <= 6.3f) heading *= 0.0174533f;
-        spawn.heading = heading;
+        // The native usually returns radians; NormalizeHeadingToRadians converts
+        // only a degree-shaped value. The old code converted the radian case
+        // (<= 6.3) instead, which flattened every delivered car towards north.
+        spawn.heading = NormalizeHeadingToRadians(hdg[0]);
 
         const char* reason = nullptr;
         if (!AcceptRoadSpawn(p.x, p.y, spawn, min_distance, max_distance, &reason)) {
@@ -372,7 +389,7 @@ struct VehicleImpl final : ports::IVehicleService {
         const Entity v = PED::GET_VEHICLE_PED_IS_USING(ped, 0);
         if (!v.valid() || !ENTITY::DOES_ENTITY_EXIST(v)) return false;
 
-        *out_handle = ToId(v);
+        *out_handle = Track(v);
         // The game's 64-bit model key, in hex: the engine exposes a key, not a
         // name. The garage maps it back to the catalogue's name when the table
         // knows it, so the normal case still reads like data.
@@ -402,6 +419,12 @@ struct VehicleImpl final : ports::IVehicleService {
         }
         g_handles.Release(vehicle_handle);
     }
+
+private:
+    // The last slot Track allocated for a target car, and whether this object
+    // owns it. Borrowed ids (the garage's) are never released here.
+    int target_id_ = 0;
+    bool target_owned_ = false;
 };
 
 // ---- Weapons --------------------------------------------------------------

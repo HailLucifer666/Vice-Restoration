@@ -83,7 +83,7 @@ struct RoadSpawn {
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    float heading = 0.0f;  // degrees, the game's convention
+    float heading = 0.0f;  // radians, the game's native unit for spawn calls
 };
 
 // ---- ICarTheftAdapter ------------------------------------------------------

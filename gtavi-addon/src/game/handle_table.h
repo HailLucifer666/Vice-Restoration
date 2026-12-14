@@ -23,13 +23,23 @@ class HandleTable {
 public:
     static constexpr int kCapacity = kSlots;
 
-    // Returns the existing id for this entity, allocates a new one, or 0 when
-    // the table is full.
-    int ToId(const Entity& entity) {
+    // The id this entity already holds, or 0. Never allocates: a read that only
+    // needs to look a handle up must not consume one of the eight slots.
+    int Find(const Entity& entity) const {
         if (!entity.valid()) return 0;
         for (const Slot& slot : slots_) {
             if (slot.id != 0 && slot.entity == entity) return slot.id;
         }
+        return 0;
+    }
+
+    // Allocates a slot for a new entity, or 0 when the table is full. Separate
+    // from ToId so a caller that caches lookups can tell whether it owns the
+    // slot (and may release it) instead of borrowing one another owner holds.
+    int Allocate(const Entity& entity) {
+        if (!entity.valid()) return 0;
+        const int existing = Find(entity);
+        if (existing != 0) return existing;
         for (Slot& slot : slots_) {
             if (slot.id == 0) {
                 slot.id = NextId();
@@ -39,6 +49,10 @@ public:
         }
         return 0;
     }
+
+    // Returns the existing id for this entity, allocates a new one, or 0 when
+    // the table is full.
+    int ToId(const Entity& entity) { return Allocate(entity); }
 
     Entity FromId(int id) const {
         if (id <= 0) return Entity{};

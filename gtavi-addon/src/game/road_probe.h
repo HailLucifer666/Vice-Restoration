@@ -14,6 +14,17 @@
 
 namespace gta6::game {
 
+// GTA's heading arguments are radians, but a few builds have been seen returning
+// degrees. Normalise towards radians, the unit spawnVehicle takes: a magnitude
+// above 6.3 is treated as degrees (the same magnitude test Kerosene uses),
+// anything smaller is already radians. The headless tests pin both branches;
+// the delivered nose direction in game is the acceptance check that proves the
+// unit end to end.
+inline float NormalizeHeadingToRadians(float heading) {
+    if (!std::isfinite(heading) || std::fabs(heading) <= 6.3f) return heading;
+    return heading * 0.0174533f;
+}
+
 inline bool AcceptRoadSpawn(float player_x, float player_y, const ports::RoadSpawn& spawn,
                             float min_distance, float max_distance, const char** reason) {
     auto refuse = [reason](const char* why) {

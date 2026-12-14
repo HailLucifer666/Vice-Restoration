@@ -155,6 +155,24 @@ bool ParseModelId(const char* token, std::uint64_t* out) {
     return true;
 }
 
+bool ResolveExpectedKey(const ports::IModelCatalog* catalog, const char* token, std::uint64_t* out) {
+    if (token == nullptr || out == nullptr) return false;
+    std::uint64_t key = 0;
+    if (!ParseModelId(token, &key) || key == 0) return false;
+    const char* trimmed = token;
+    while (*trimmed == ' ' || *trimmed == '\t') ++trimmed;
+    const bool by_key = trimmed[0] == '0' && (trimmed[1] == 'x' || trimmed[1] == 'X');
+    // A name must resolve through the table when there is one: an explicit
+    // third-column key need not equal MurmurHash3(name), and the old hash-only
+    // answer made such a car deliverable once and then "a different vehicle".
+    if (!by_key && catalog != nullptr && catalog->Ready()) {
+        const ports::ModelEntry* entry = catalog->Find(trimmed);
+        if (entry != nullptr && entry->key != 0) key = entry->key;
+    }
+    *out = key;
+    return true;
+}
+
 int ModelCatalog::LoadFile(const char* path, int* skipped) {
     if (skipped != nullptr) *skipped = 0;
     if (path == nullptr) return 0;
