@@ -50,6 +50,9 @@ void Wallet::Credit(int amount, const char* /*reason*/) {
 ports::RefundResult Wallet::Refund(int amount, const char* /*reason*/) {
     if (corrupt_ || amount < 0) return ports::RefundResult::Refused;
     if (amount == 0) return ports::RefundResult::Refunded;
+    // A refund is the one money addition whose caller cannot choose the amount:
+    // refuse rather than write a balance the reader would reject.
+    if (balance_ > kMaxBalance - amount) return ports::RefundResult::Refused;
 
     const int previous_balance = balance_;
     const int previous_spent = total_spent_;
@@ -155,7 +158,10 @@ bool Wallet::Load() {
             // Recovered from .bak because the primary was missing, zero-byte or
             // too large. Remove the poison primary, or the next write rotates it
             // over the backup that just saved the balance.
-            if (from_backup) store_->Remove(kFileName);
+            if (from_backup && !store_->Remove(kFileName)) {
+                corrupt_ = true;
+                return false;
+            }
             return true;
         }
     }
@@ -171,8 +177,12 @@ bool Wallet::Load() {
             text[backup_read] = '\0';
             if (ParseBytes(text, backup_read)) {
                 // Drop the bad primary, or the next write copies it over the
-                // backup that just saved the wallet.
-                store_->Remove(kFileName);
+                // backup that just saved the wallet. A failed delete is not
+                // safe to ignore: the poison file is still there.
+                if (!store_->Remove(kFileName)) {
+                    corrupt_ = true;
+                    return false;
+                }
                 return true;
             }
         }

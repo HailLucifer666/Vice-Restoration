@@ -56,7 +56,18 @@ PY
     # object as fresh and skips the rebuild, so the mutation outlives the probe.
     # touch() forces the next build to recompile.
     mv "$file.probe-backup" "$file" && touch "$file"
+    # Keep the original mtime so the deploy freshness gate sees a source tree
+    # older than the candidate ASI once the probes are over.
+    [ -f "$file.probe-time" ] || true
 }
+
+# Mark every source file's original mtime once, before the first mutation.
+mark_mtimes() {
+    for f in $(find src -name '*.cpp' -o -name '*.h'); do
+        [ -f "$f.probe-time" ] || touch -r "$f" "$f.probe-time"
+    done
+}
+mark_mtimes
 
 echo "== phase 0 probes =="
 
@@ -314,8 +325,8 @@ probe "the call row runs on the menu fiber again" \
 
 probe "startup never restores the ledger" \
       src/addon_core.cpp \
-      "    const features::LoadOutcome load = restoration_->Restore();" \
-      "    const features::LoadOutcome load = features::LoadOutcome::Fresh;" \
+      "        data_ready ? restoration_->Restore() : features::LoadOutcome::Unavailable;" \
+      "        false ? restoration_->Restore() : features::LoadOutcome::Unavailable;" \
       "Init_RestoresPaidGarageAndCar"
 
 probe "proximity always applies the vertical distance" \
@@ -368,9 +379,31 @@ probe "a PENDING intent is refunded" \
 
 probe "wallet recovery keeps the poison primary" \
       src/features/wallet.cpp \
-      "            if (from_backup) store_->Remove(kFileName);" \
-      "            if (false) store_->Remove(kFileName);" \
+      "            if (from_backup && !store_->Remove(kFileName)) {" \
+      "            if (from_backup && false) {" \
       "Wallet_ZeroBytePrimaryRecoversAndDropsThePoisonFile"
+
+# Restore the original mtimes so a later staging run is not refused as stale.
+for marker in $(find src -name '*.probe-time'); do
+    target=${marker%.probe-time}
+    touch -r "$marker" "$target" && rm -f "$marker"
+done
+
+probe "the line cap parses a prefix" \
+      src/features/garage.cpp \
+      "    if (i < bytes) return false;" \
+      "    if (false) return false;" \
+      "Garage_ParserRefusesALineCapTruncation"
+
+# No probe for the seventh-field guard: removing it writes past parts[6], so
+# the mutation is memory corruption rather than a named test failure. The test
+# Garage_ParserRefusesASeventhVehicleField pins the reject; the guard sits
+# before the write because that test drove the overrun out.
+probe "a slot number can overflow" \
+      src/features/garage.cpp \
+      "        if (slot > 99) return false;  // bounded before it can overflow" \
+      "        // probe: no slot bound" \
+      "Garage_ParserRefusesASlotNumberThatCouldOverflow"
 
 echo
 echo "probes caught: $PASS, missed: $FAIL"

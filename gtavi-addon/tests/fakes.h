@@ -28,9 +28,9 @@ namespace fake {
 inline constexpr const char* kFixtureLocations =
     "# fixture property table (tests)\n"
     "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
-    "garage.port_gellhorn,T1,Port Gellhorn Garage,100,-200,30,40,6,30000\n"
-    "safehouse.leonida_keys,T2,Leonida Keys Safehouse,-800,1200,10,40,4,150000\n"
-    "garage.grassrivers,T3,Grassrivers Garage,400,900,25,40,4,34900\n";
+    "garage.port_gellhorn,L2423,Port Gellhorn Garage,100,-200,30,40,6,30000\n"
+    "safehouse.leonida_keys,L2731,Leonida Keys Safehouse,-800,1200,10,40,4,150000\n"
+    "garage.grassrivers,L1495,Grassrivers Garage,400,900,25,40,4,34900\n";
 
 // The priced catalogue the logic rigs use. Order and prices match the old
 // per-category seeding, so the same listing index buys the same model.

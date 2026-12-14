@@ -160,6 +160,11 @@ public:
     // 10% of price, integer truncation, floored at $500. Negative price -> 500.
     static int InsuranceFeeFor(int price);
 
+    // Slot text as written by Serialize: digits only, bounded before it can
+    // overflow. Public so the bound itself can be tested; the ledger parser is
+    // the only production caller.
+    static bool ParseSlotText(const char* text, int* out);
+
     // ---- state -------------------------------------------------------------
     int RecordCount() const { return record_count_; }
     const Record* RecordAt(int index) const;
@@ -210,6 +215,12 @@ private:
     // after TrySpend returned true. Replay refunds DEBITED records only, so a
     // crash before the debit (or a failed spend whose delete failed) cannot
     // create money.
+    //
+    // The opposite window remains and is the chosen trade: a crash after the
+    // durable wallet write but before the DEBITED rewrite loses that charge.
+    // Losing a narrowly-windowed debit is better than minting money, and the
+    // first acceptance run uses disposable data. A record with no STATE line
+    // (an older format) is treated as PENDING and dropped without a refund.
     bool WritePurchaseIntent(const char* op, const char* item, const char* garage_id, int slot,
                              int price, const char* state);
     void ReplayPurchaseIntent();

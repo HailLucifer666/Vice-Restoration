@@ -27,9 +27,8 @@ class Wallet final : public ports::IEconomyService {
 public:
     static constexpr const char* kFileName = "wallet.dat";
     static constexpr int kMaxTopUp = 10000000;  // a sanity ceiling, not a game limit
-    // Must stay <= the parser's ceiling (100,000,000): a balance the writer
-    // accepts and the reader rejects bricks every money action for the session.
-    static constexpr int kMaxBalance = 100000000;
+    // The same ceiling the parser and every writer use.
+    static constexpr int kMaxBalance = ports::IEconomyService::kMaxBalance;
 
     Wallet() = default;
 
@@ -44,6 +43,7 @@ public:
 
     // ---- ports::IEconomyService -------------------------------------------
     int Cash() override { return balance_; }
+    bool IsCorrupt() const override { return corrupt_; }
     bool TrySpend(int amount, const char* reason) override;
     void Credit(int amount, const char* reason) override;
     ports::RefundResult Refund(int amount, const char* reason) override;

@@ -366,10 +366,14 @@ void TopUp(void* user, int amount) {
 
     char text[128];
     if (after == before) {
-        // Credit is silent on failure by design; surfacing it here is what stops
-        // a failed write looking like a successful top-up.
-        std::snprintf(text, sizeof text,
-                      "Top-up failed: wallet is corrupt or would exceed its limit.");
+        // Credit is silent on failure by design; surface the actual cause.
+        const char* reason = "wallet could not be saved";
+        if (economy->IsCorrupt()) {
+            reason = "wallet is corrupt";
+        } else if (before > ports::IEconomyService::kMaxBalance - amount) {
+            reason = "the wallet would exceed its limit";
+        }
+        std::snprintf(text, sizeof text, "Top-up failed: %s.", reason);
     } else {
         std::snprintf(text, sizeof text, "Wallet: $%d", after);
     }

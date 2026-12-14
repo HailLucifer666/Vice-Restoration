@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <new>
 
+#include "data/leonida_data.h"
+
 namespace gta6::addon {
 
 const char* const Instance::kId = "com.classicgta.gtavi-restoration";
@@ -40,8 +42,12 @@ int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services
 
     // Restore once, before the page reads anything. Without this the garage
     // starts empty on every launch no matter what is on disk - the defect that
-    // made a bought garage and car vanish on the second launch.
-    const features::LoadOutcome load = restoration_->Restore();
+    // made a bought garage and car vanish on the second launch. With an
+    // unusable property table the ledger is neither loaded nor written: there
+    // is nothing that could act on it, and loading would quarantine every row.
+    const bool data_ready = services.leonida != nullptr && services.leonida->valid();
+    const features::LoadOutcome load =
+        data_ready ? restoration_->Restore() : features::LoadOutcome::Unavailable;
 
     page_ = kerosene::PageContext{};
     page_.restoration = restoration_;
@@ -54,14 +60,24 @@ int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services
             if (def != nullptr && def->owned) ++owned;
         }
         char line[KEROSENE_MAX_DESCRIPTION];
-        const char* detail =
-            garage.LastLoadDetail()[0] != '\0' ? garage.LastLoadDetail() : "ok";
-        std::snprintf(line, sizeof line,
-                      "restoration: garage ledger %s (%s); owned %d, stored %d, rejected %d",
-                      features::LoadOutcomeName(load), detail, owned,
-                      garage.StoredCount(features::Owner::Unknown, true), garage.QuarantinedCount());
-        api_.Log(load == features::LoadOutcome::Blocked ? KEROSENE_LOG_ERROR : KEROSENE_LOG_INFO,
-                 line);
+        if (!data_ready) {
+            std::snprintf(line, sizeof line,
+                          "restoration: garage unavailable: %s; ledger not loaded",
+                          services.leonida != nullptr ? services.leonida->Error()
+                                                      : "property data not installed");
+            api_.Log(KEROSENE_LOG_ERROR, line);
+        } else {
+            const char* detail =
+                garage.LastLoadDetail()[0] != '\0' ? garage.LastLoadDetail() : "ok";
+            std::snprintf(line, sizeof line,
+                          "restoration: garage ledger %s (%s); owned %d, stored %d, rejected %d",
+                          features::LoadOutcomeName(load), detail, owned,
+                          garage.StoredCount(features::Owner::Unknown, true),
+                          garage.QuarantinedCount());
+            api_.Log(load == features::LoadOutcome::Blocked ? KEROSENE_LOG_ERROR
+                                                            : KEROSENE_LOG_INFO,
+                     line);
+        }
     }
 
     handles_ = kerosene::BuildRestorationPage(api_, &page_);

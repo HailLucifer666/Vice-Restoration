@@ -33,6 +33,7 @@
 #include "kerosene/persistence.h"
 #include "wiring.h"
 
+
 // ---- tiny test framework ---------------------------------------------------
 
 namespace {
@@ -79,8 +80,10 @@ struct Economy final : gta6::ports::IEconomyService {
     }
     void Credit(int amount, const char*) override {
         ++credit_calls;
+        if (fail_credit) return;
         cash += amount;
     }
+    bool IsCorrupt() const override { return corrupt; }
     gta6::ports::RefundResult Refund(int amount, const char*) override {
         ++refund_calls;
         if (amount <= 0) return gta6::ports::RefundResult::Refused;
@@ -90,6 +93,8 @@ struct Economy final : gta6::ports::IEconomyService {
     }
     int refund_calls = 0;
     bool fail_refund = false;
+    bool fail_credit = false;
+    bool corrupt = false;
 };
 
 }  // namespace
@@ -1958,6 +1963,17 @@ TEST(Wiring_RejectsAPropertyTableMissingAPermanentId) {
     fs::remove_all(root, ec);
 }
 
+TEST(Page_TopUpNamesAFailedWrite) {
+    Rig rig;
+    rig.economy.fail_credit = true;
+    rig.kerosene.Press(gta6::kerosene::labels::kAdd100k);
+    bool named = false;
+    for (const std::string& message : rig.kerosene.notifications) {
+        if (message.find("could not be saved") != std::string::npos) named = true;
+    }
+    CHECK(named);
+}
+
 // ---- startup restore -------------------------------------------------------
 // Probes, run 2026-12-14. Each mutation was diffed to prove it applied, then
 // the suite was run, then the file was restored:
@@ -2512,6 +2528,47 @@ TEST(Garage_DuplicateSlotOnDiskIsRejected) {
              "RECORD_COUNT=4\nEND_OF_FILE\n";
     CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Blocked);
     CHECK(rig.node().garage().corrupt());
+}
+
+TEST(Garage_ParserRefusesALineCapTruncation) {
+    // 160 non-empty lines is the cap. A file with more must be refused, not
+    // parsed to the cap and called corrupt.
+    // The first 160 lines are a complete, valid ledger; the trailing line is
+    // only reachable if the cap silently parses a prefix.
+    std::string text = "GARAGE_SCHEMA=3\nSLOT=addon_default\n";
+    for (int i = 0; i < 156; ++i) text += "GARAGE=garage.port_gellhorn\n";
+    text += "RECORD_COUNT=157\nEND_OF_FILE\nJUNK=1\n";
+
+    Rig rig;
+    rig.world.persistence.files["garage.dat"] = text;
+    const std::string before = rig.world.persistence.files["garage.dat"];
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Blocked);
+    CHECK_STR(rig.world.persistence.files["garage.dat"], before);
+}
+
+TEST(Garage_ParserRefusesASeventhVehicleField) {
+    Rig rig;
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0|extra\n"
+        "RECORD_COUNT=3\nEND_OF_FILE\n";
+    const std::string before = rig.world.persistence.files["garage.dat"];
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Blocked);
+    CHECK_STR(rig.world.persistence.files["garage.dat"], before);
+}
+
+TEST(Garage_ParserRefusesASlotNumberThatCouldOverflow) {
+    // The outcome-level check (a huge or wrapped slot) is also caught by the
+    // range check, so the overflow guard itself is pinned on the parser.
+    int slot = -1;
+    CHECK(!gta6::features::GarageLedger::ParseSlotText("123456789012", &slot));
+    CHECK(!gta6::features::GarageLedger::ParseSlotText("101", &slot));
+    CHECK(!gta6::features::GarageLedger::ParseSlotText("", &slot));
+    CHECK(!gta6::features::GarageLedger::ParseSlotText("1x", &slot));
+    CHECK(gta6::features::GarageLedger::ParseSlotText("0", &slot));
+    CHECK_EQ(slot, 0);
+    CHECK(gta6::features::GarageLedger::ParseSlotText("20", &slot));
+    CHECK_EQ(slot, 20);
 }
 
 TEST(Garage_MultipleOutRecordsOnDiskAreRejected) {

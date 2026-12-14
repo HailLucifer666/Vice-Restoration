@@ -84,15 +84,15 @@ checkpoint.
 
 Baseline 2026-12-14: 106/106 tests (1655 checks), `main @ 4c37190`, branch
 `leonida/0-harness`. Candidate: branch `leonida/7-review-fixes` @ `35aa683`,
-**160/160 tests (2114 checks)**, `cmake\deploy.bat --self-test` PASS.
+**164/164 tests (2127 checks)**, 54/54 scripted probes, `cmake\deploy.bat --self-test` PASS.
 
 Artefacts (staged, never installed into the game folder):
 
 | File | SHA-256 |
 | --- | --- |
-| `GTAVI-Restoration.asi` | `d50dc9384be517a4c7e1f3005afb3491f0b6ff507f101d4a1b3de36661dfdad8` |
-| `locations.csv` | `1b2875387e60bf25ba7392fdbbf0dd37ac619a8d898e1fb28383202f74fcb314` |
-| `catalogue.csv` | `528bb0ee30e7dd7969a74f28d46cbb64ff9e86980f7ae62db8d97cac58ae92fe` |
+| `GTAVI-Restoration.asi` | `ac81231310e4c93cd110ee4181e09599781481bbe1c8a1cc6f41f82a2b448902` |
+| `locations.csv` | `788bdde254d94f8a8d92898b65f523f66ec0fdf332b01336037d8dd84dd0de67` |
+| `catalogue.csv` | `77caaf11a3abb49e3ca9998a03c7b463b272617ee38e622f11480cbe65e30de6` |
 
 `dumpbin -exports`: exactly `kerosene_addon_info`, `kerosene_addon_init`,
 `kerosene_addon_shutdown`. `-dependents`: `ViceHook.dll`, `KERNEL32.dll` only.
@@ -141,6 +141,13 @@ observed:6
 **Live run: NOT RUN.** Everything above is headless proof plus a staged tree.
 The in-game run and the release gate follow; nothing was merged, pushed, tagged
 or copied into `F:\GTA VI\...`.
+
+### Known limit, stated
+
+A crash after the wallet write but before the purchase intent is rewritten as
+DEBITED loses that charge. Recovering it is out of scope; the first acceptance
+run uses disposable data. The opposite failure (refunding a debit that never
+happened) is closed by the two-phase record.
 
 ### Accepted debt, named
 

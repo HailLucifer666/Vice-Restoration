@@ -273,6 +273,19 @@ void GarageLedger::ClearRecords() {
     active_out_model_[0] = '\0';
 }
 
+bool GarageLedger::ParseSlotText(const char* text, int* out) {
+    if (text == nullptr || out == nullptr) return false;
+    if (*text == '\0') return false;  // an empty field is not a slot
+    int slot = 0;
+    for (const char* s = text; *s != '\0'; ++s) {
+        if (*s < '0' || *s > '9') return false;
+        slot = slot * 10 + (*s - '0');
+        if (slot > 99) return false;  // bounded before it can overflow
+    }
+    *out = slot;
+    return true;
+}
+
 int GarageLedger::InsuranceFeeFor(int price) {
     if (price < 0) return kMinInsuranceFee;
     const int fee = price / 10;
@@ -974,10 +987,11 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes, char (*rejected)[9
             std::size_t cursor = 4;
             std::size_t field = 0;
             for (; cursor <= len; ++cursor) {
+                // Bound the field index before reading or writing anything:
+                // characters of a seventh field arrive before its delimiter.
+                if (part >= 6) return false;
                 const char c = (cursor < len) ? line[cursor] : '|';
                 if (c == '|') {
-                    // A seventh field is a corrupt line, not a trailing extra.
-                    if (part >= 6) return false;
                     if (field >= sizeof parts[0] - 1) return false;
                     parts[part][field] = '\0';
                     ++part;
@@ -1005,11 +1019,7 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes, char (*rejected)[9
             }
 
             int slot = 0;
-            for (const char* s = parts[1]; *s != '\0'; ++s) {
-                if (*s < '0' || *s > '9') return false;
-                slot = slot * 10 + (*s - '0');
-                if (slot > 99) return false;  // bounded before it can overflow
-            }
+            if (!ParseSlotText(parts[1], &slot)) return false;
             if (slot < 0 || slot >= g->slots) return false;
             r.slot = slot;
 
@@ -1239,8 +1249,15 @@ LoadOutcome GarageLedger::LoadState() {
             last_load_ = from_backup ? LoadOutcome::Recovered : LoadOutcome::Loaded;
             if (from_backup) {
                 // The bad primary must go, or the next write copies it over the
-                // backup that just saved the player's garage.
-                store->Remove(kFileName);
+                // backup that just saved the player's garage. A failed delete
+                // leaves the poison in place, so refuse rather than continue.
+                if (!store->Remove(kFileName)) {
+                    ledger_corrupt_ = true;
+                    last_load_ = LoadOutcome::Blocked;
+                    Copy(load_detail_, sizeof load_detail_,
+                         "could not discard the recovered primary");
+                    return last_load_;
+                }
             }
             ReplayPurchaseIntent();
             return last_load_;
@@ -1260,7 +1277,13 @@ LoadOutcome GarageLedger::LoadState() {
             int rejected_count = 0;
             if (Parse(text, backup_read, rejected, &rejected_count)) {
                 SaveRejected(rejected, rejected_count);
-                store->Remove(kFileName);
+                if (!store->Remove(kFileName)) {
+                    ledger_corrupt_ = true;
+                    last_load_ = LoadOutcome::Blocked;
+                    Copy(load_detail_, sizeof load_detail_,
+                         "could not discard the corrupt primary");
+                    return last_load_;
+                }
                 last_load_ = LoadOutcome::Recovered;
                 ReplayPurchaseIntent();
                 return last_load_;

@@ -3,6 +3,23 @@
 #include <cstdio>
 
 namespace gta6::addon {
+namespace {
+
+bool SameText(const char* a, const char* b) {
+    if (a == nullptr || b == nullptr) return false;
+    while (*a != '\0' && *b != '\0') {
+        char ca = *a;
+        char cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+}  // namespace
 
 ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
     const kerosene::Api k(api);
@@ -58,11 +75,21 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
     // partial set and quarantine the missing row out of an existing save, so it
     // is refused as a whole rather than silently reduced.
     if (leonida_.valid()) {
-        const char* const permanent[] = {"garage.port_gellhorn", "safehouse.leonida_keys",
-                                         "garage.grassrivers"};
-        for (const char* id : permanent) {
-            if (leonida_.Find(id) == nullptr) {
-                leonida_.Clear("property data is missing one of the three permanent ids");
+        struct Permanent {
+            const char* id;
+            const char* source_id;
+            int slots;
+        };
+        const Permanent permanent[] = {
+            {"garage.port_gellhorn", "L2423", 6},
+            {"safehouse.leonida_keys", "L2731", 4},
+            {"garage.grassrivers", "L1495", 4},
+        };
+        for (const Permanent& expected : permanent) {
+            const data::LocationRow* row = leonida_.Find(expected.id);
+            if (row == nullptr || !SameText(row->source_id, expected.source_id) ||
+                row->slots != expected.slots) {
+                leonida_.Clear("property data does not match the three permanent rows");
                 break;
             }
         }

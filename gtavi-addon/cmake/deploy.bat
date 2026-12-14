@@ -266,6 +266,20 @@ if errorlevel 1 (
     goto selftest_end
 )
 
+rem Stale build: an ASI older than src/ or data/ must be refused.
+set "OLD_ASI=%TESTROOT%\old.asi"
+copy /Y "%ASI_SAVED%" "%OLD_ASI%" >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "(Get-Item -LiteralPath '%OLD_ASI%').LastWriteTime = (Get-Date).AddDays(-2)"
+set "ASI=%OLD_ASI%"
+set "ALLOW_STALE="
+call :stage "%TESTROOT%\stale-stage"
+set "ASI=%ASI_SAVED%"
+set "ALLOW_STALE=1"
+if not errorlevel 1 (
+    echo [FAIL] selftest: an ASI older than the source was staged
+    goto selftest_end
+)
+
 rem Install rollback: a directory where the ASI must go forces the copy to fail
 rem after both CSVs are in place. Rollback must remove the files it created and
 rem leave the blocking directory alone.

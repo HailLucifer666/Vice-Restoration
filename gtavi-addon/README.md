@@ -19,8 +19,8 @@ reason rather than half-working, and both are recorded in the contract.
 | What | State |
 |---|---|
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 160 tests, 2114 checks |
-| Mutation probes proving the suite can fail | 52 scripted probes, all caught; 17 one-off probes recorded in test comments |
+| Headless test suite | 164 tests, 2127 checks |
+| Mutation probes proving the suite can fail | 54 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
 | Kerosene page | 41 rows across 9 sections, 2 lists |
 | Car Theft | wired to real natives |
 | Wanted + Pay 'n' Spray | wired; decay clears only (no setter exists) |

@@ -156,8 +156,13 @@ struct IWeaponService {
 enum class RefundResult : int { Refunded = 0, WalletWriteFailed = 1, Refused = 2 };
 
 struct IEconomyService {
+    // One ceiling for writer and reader. A balance above this saves and then
+    // fails to parse on the next launch, which latches every money action off.
+    static constexpr int kMaxBalance = 100000000;
+
     virtual ~IEconomyService() = default;
     virtual int Cash() = 0;
+    virtual bool IsCorrupt() const = 0;
     virtual bool TrySpend(int amount, const char* reason) = 0;
     virtual void Credit(int amount, const char* reason) = 0;
     // Reverses a debit. Balance grows, TotalSpent shrinks, TotalEarned is

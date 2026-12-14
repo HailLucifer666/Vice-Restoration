@@ -25,7 +25,10 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
 
 ## Install or update the addon
 
-1. Close the game, or leave it open — see step 3.
+1. Close the game, or leave it open — see step 3. Build first:
+   ```bat
+   cmake\build.bat
+   ```
 2. Stage, then install with the script (it copies the ASI **and** both CSVs and
    verifies the three SHA-256s):
    ```bat
@@ -35,8 +38,8 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
    A manual copy needs all three files:
    ```bat
    copy /Y build\dist\GTAVI-Restoration.asi "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\"
-   copy /Y data\leonida\locations.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Keroseneddons\com.classicgta.gtavi-restoration\"
-   copy /Y data\leonida\catalogue.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Keroseneddons\com.classicgta.gtavi-restoration\"
+   copy /Y data\leonida\locations.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Kerosene\addons\com.classicgta.gtavi-restoration\"
+   copy /Y data\leonida\catalogue.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Kerosene\addons\com.classicgta.gtavi-restoration\"
    ```
    The ASI alone starts, but the garage and shop are disabled without the CSVs.
 3. In game, press **Insert**. ViceHook reloads every plugin, ours included. You
@@ -44,8 +47,9 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
 
 ## Stage, verify and roll back without touching the game
 
-`cmake\deploy.bat` builds the payload tree and proves it before anything is
-copied. Its layout mirrors `Larp\mods`: the ASI at the root, both CSVs under
+`cmake\deploy.bat` hashes the sources, copies them, then proves the copy still
+matches those hashes. It refuses an ASI older than `src/` or `data/`, so build
+first. Its layout mirrors `Larp\mods`: the ASI at the root, both CSVs under
 `Kerosene\addons\com.classicgta.gtavi-restoration\`.
 
 ```bat
@@ -133,7 +137,9 @@ pacing, stalls and crashes of the emulator itself. Our lines go to
 
 Run only from a candidate whose staging tree passed `cmake\deploy.bat
 --self-test`. The expected trace below is computed from `data/leonida/*.csv`,
-not copied from a previous run.
+not copied from a previous run. For the first acceptance run, install with the
+game closed and start it normally: do not use Insert, so the run starts from a
+clean process.
 
 1. **Fresh wallet.** F4 → Addons → Restoration. The log must show
    `garage ledger fresh (ok)`, `property data ...: 3 locations`,
