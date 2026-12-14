@@ -7,6 +7,7 @@
 
 #include "data/model_catalog.h"
 #include "features/clock.h"
+#include "game/handle_table.h"
 #include "game/road_probe.h"
 
 // The only file in the project that includes the ViceHook SDK.
@@ -19,7 +20,13 @@ namespace {
 HostInfo g_host{};
 bool g_host_read = false;
 char g_hook_text[32] = "unknown";
-NativeGaps g_gaps{};
+
+// Computed once from the header claims in native_gaps.h; never left default,
+// which is what made the startup line always read 11/11.
+const NativeGaps g_gaps = DetectNativeGaps();
+
+// Installed by addon::Wiring after it reads Kerosene's vehicles.txt.
+const ports::IModelCatalog* g_catalog = nullptr;
 
 void LogOnce(const char* message) {
     static int budget = 24;
@@ -64,37 +71,11 @@ bool WaitForModel(std::uint64_t key) {
 // ---------------------------------------------------------------------------
 constexpr int kEntitySlots = 8;
 
-struct EntitySlot {
-    int id = 0;
-    Entity entity{};
-};
+HandleTable<Entity, kEntitySlots> g_handles;
 
-EntitySlot g_slots[kEntitySlots];
-int g_next_entity_id = 1;
+int ToId(Entity entity) { return g_handles.ToId(entity); }
 
-int ToId(Entity entity) {
-    if (!entity.valid()) return 0;
-    for (const EntitySlot& slot : g_slots) {
-        if (slot.id != 0 && slot.entity == entity) return slot.id;
-    }
-    for (EntitySlot& slot : g_slots) {
-        if (slot.id == 0) {
-            slot.id = g_next_entity_id++;
-            if (g_next_entity_id <= 0) g_next_entity_id = 1;
-            slot.entity = entity;
-            return slot.id;
-        }
-    }
-    return 0;
-}
-
-Entity FromId(int id) {
-    if (id <= 0) return Entity{};
-    for (const EntitySlot& slot : g_slots) {
-        if (slot.id == id) return slot.entity;
-    }
-    return Entity{};
-}
+Entity FromId(int id) { return g_handles.FromId(id); }
 
 Entity PlayerPed() { return PLAYER::PLAYER_PED_ID(); }
 
@@ -393,15 +374,22 @@ struct VehicleImpl final : ports::IVehicleService {
 
     void DeleteEntity(int vehicle_handle) override {
         Entity v = FromId(vehicle_handle);
-        if (!v.valid()) return;
-        // ViceHook takes the address of the reference, as Script Hook V did.
-        ENTITY::DELETE_ENTITY(static_cast<Any>(reinterpret_cast<std::uintptr_t>(&v)));
+        if (v.valid()) {
+            // ViceHook takes the address of the reference, as Script Hook V did.
+            ENTITY::DELETE_ENTITY(static_cast<Any>(reinterpret_cast<std::uintptr_t>(&v)));
+        }
+        // The slot goes whether or not the entity still resolved: a handle that
+        // is never released exhausts the eight-slot table permanently.
+        g_handles.Release(vehicle_handle);
     }
 
     void MarkNoLongerNeeded(int vehicle_handle) override {
         Entity v = FromId(vehicle_handle);
-        if (!v.valid()) return;
-        ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(static_cast<Any>(reinterpret_cast<std::uintptr_t>(&v)));
+        if (v.valid()) {
+            ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(
+                static_cast<Any>(reinterpret_cast<std::uintptr_t>(&v)));
+        }
+        g_handles.Release(vehicle_handle);
     }
 };
 
@@ -546,13 +534,8 @@ HostInfo ReadHostInfo() {
 }
 
 const char* HookVersionText() { return g_hook_text; }
-const NativeGaps& Gaps() { return g_gaps; }
 
 void SetNotifyBridge(ports::INotify* notify) { g_notify = notify; }
-
-namespace {
-const ports::IModelCatalog* g_catalog = nullptr;
-}
 
 void SetModelCatalog(const ports::IModelCatalog* catalog) { g_catalog = catalog; }
 

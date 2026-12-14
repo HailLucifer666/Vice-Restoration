@@ -26,6 +26,8 @@
 #include "features/clock.h"
 #include "features/restoration.h"
 #include "features/wallet.h"
+#include "game/handle_table.h"
+#include "game/native_gaps.h"
 #include "game/road_probe.h"
 #include "kerosene/pages.h"
 #include "kerosene/persistence.h"
@@ -1856,6 +1858,74 @@ TEST(Page_ClockRowsRefuseWhenTheWorldSeamIsMissing) {
         if (message.find("Clock unavailable") != std::string::npos) showed = true;
     }
     CHECK(showed);
+}
+
+// ---- candidate build -------------------------------------------------------
+// Probes, run 2026-12-15, each diff-verified then restored:
+//   (a) HandleTable::Release never frees   -> both HandleTable_* tests
+//   (b) DetectNativeGaps returns defaults  -> NativeGaps_CountsOnlyTheGapsThatExist
+// cmake\deploy.bat --self-test is the scripted proof for staging: sentinel kept,
+// repeat ok, tamper caught, missing ASI refused.
+
+TEST(HandleTable_FreesSlotsSoEightCyclesDoNotExhaustIt) {
+    struct Entity {
+        std::uintptr_t value = 0;
+        bool valid() const { return value != 0; }
+        bool operator==(const Entity& other) const { return value == other.value; }
+    };
+
+    gta6::game::HandleTable<Entity, 8> table;
+    for (std::uintptr_t i = 1; i <= 8; ++i) {
+        const Entity entity{i};
+        const int id = table.ToId(entity);
+        CHECK(id > 0);
+        CHECK(table.FromId(id) == entity);
+        table.Release(id);
+        CHECK(!table.FromId(id).valid());
+    }
+    // The ninth delivery is the one that used to fail for the life of the
+    // process: a refused spawn that looked like an engine bug.
+    CHECK(table.ToId(Entity{9}) > 0);
+    CHECK_EQ(table.Used(), 1);
+}
+
+TEST(HandleTable_ReportsFullInsteadOfReusingALiveSlot) {
+    struct Entity {
+        std::uintptr_t value = 0;
+        bool valid() const { return value != 0; }
+        bool operator==(const Entity& other) const { return value == other.value; }
+    };
+
+    gta6::game::HandleTable<Entity, 8> table;
+    int ids[8] = {};
+    for (int i = 0; i < 8; ++i) {
+        ids[i] = table.ToId(Entity{static_cast<std::uintptr_t>(i + 1)});
+        CHECK(ids[i] > 0);
+    }
+    CHECK_EQ(table.ToId(Entity{99}), 0);
+    CHECK_EQ(table.Used(), 8);
+
+    table.Release(ids[3]);
+    CHECK_EQ(table.Used(), 7);
+    CHECK(table.ToId(Entity{99}) > 0);
+}
+
+TEST(NativeGaps_CountsOnlyTheGapsThatExist) {
+    const gta6::game::NativeGaps gaps = gta6::game::DetectNativeGaps();
+    CHECK_EQ(gaps.Missing(), 10);
+    CHECK_EQ(gta6::game::NativeGaps::kTotal, 11);
+    // The two corrections v2 named: a max-wanted setter does exist, and the
+    // plain wanted setter does not.
+    CHECK(gaps.max_wanted_level);
+    CHECK(!gaps.set_wanted_level);
+
+    // Two routes, one answer: the flags must agree with the bundled header.
+    const std::string header =
+        ReadWholeFile(std::string(GTAVI_SOURCE_DIR) +
+                      "\\third_party\\vicehook\\inc\\natives.h");
+    CHECK(!header.empty());
+    CHECK(header.find("SET_MAX_WANTED_LEVEL") != std::string::npos);
+    CHECK(header.find("IS_CUTSCENE_ACTIVE") == std::string::npos);
 }
 
 // ---- startup restore -------------------------------------------------------

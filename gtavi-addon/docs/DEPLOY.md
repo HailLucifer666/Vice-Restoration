@@ -33,6 +33,35 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
 3. In game, press **Insert**. ViceHook reloads every plugin, ours included. You
    do not have to restart the game while iterating.
 
+## Stage, verify and roll back without touching the game
+
+`cmake\deploy.bat` builds the payload tree and proves it before anything is
+copied. Its layout mirrors `Larp\mods`: the ASI at the root, both CSVs under
+`Kerosene\addons\com.classicgta.gtavi-restoration\`.
+
+```bat
+cmake\deploy.bat                    rem stage into build\stage
+cmake\deploy.bat --stage D:\out     rem stage elsewhere
+cmake\deploy.bat --self-test        rem disposable-tree checks
+```
+
+Staging never deletes a file it did not create, so an existing `garage.dat` in
+the destination addon folder survives. The script writes `manifest.txt` with the
+three SHA-256s and re-hashes every staged file before reporting success. The
+self-test proves that: sentinel kept, repeat staging succeeds, a tampered
+payload is caught, and a missing ASI is refused.
+
+A live copy writes outside this project and requires the explicit consent flag:
+
+```bat
+cmake\deploy.bat --install "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp" --yes
+```
+
+It backs the previous payload up under `.restoration-backup\`, copies the CSVs
+first and the ASI last, verifies the copies against the manifest, and restores
+the backup on any failure. Until the operator grants that consent, stop at a
+verified staging tree.
+
 ## Use it
 
 - Open the menu with **F4**. (Under Larp the menu is F4, not F5 — Larp owns

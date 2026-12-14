@@ -1,0 +1,240 @@
+@echo off
+rem ---------------------------------------------------------------------------
+rem Stage GTAVI-Restoration.asi and its two data files, and verify what landed.
+rem
+rem   cmake\deploy.bat                          stage into build\stage
+rem   cmake\deploy.bat --stage <dir>            stage elsewhere
+rem   cmake\deploy.bat --install <larp-root> --yes
+rem        copy into a Larp root. Writes outside this project, so it needs the
+rem        explicit --yes. CSVs go first, the ASI last; a failure restores the
+rem        prior payload and never deletes the addon folder.
+rem   cmake\deploy.bat --self-test              disposable-tree checks
+rem
+rem The layout matches docs/DEPLOY.md: the ASI beside Kerosene.asi, the CSVs in
+rem Kerosene\addons\<id>\. Staging never removes a file it did not create.
+rem ---------------------------------------------------------------------------
+setlocal EnableDelayedExpansion
+
+set "ROOT=%~dp0.."
+set "ADDON_ID=com.classicgta.gtavi-restoration"
+set "ASI=%ROOT%\build\dist\GTAVI-Restoration.asi"
+set "SRC_DATA=%ROOT%\data\leonida"
+set "STAGE=%ROOT%\build\stage"
+set "INSTALL_ROOT="
+set "CONFIRM="
+set "SELF_TEST="
+
+:parse
+if "%~1"=="" goto dispatch
+if /I "%~1"=="--stage" (set "STAGE=%~2" & shift & shift & goto parse)
+if /I "%~1"=="--install" (set "INSTALL_ROOT=%~2" & shift & shift & goto parse)
+if /I "%~1"=="--asi" (set "ASI=%~2" & shift & shift & goto parse)
+if /I "%~1"=="--data" (set "SRC_DATA=%~2" & shift & shift & goto parse)
+if /I "%~1"=="--yes" (set "CONFIRM=1" & shift & goto parse)
+if /I "%~1"=="--self-test" (set "SELF_TEST=1" & shift & goto parse)
+echo [FAIL] unknown argument: %~1
+exit /b 2
+
+:dispatch
+if defined SELF_TEST goto selftest
+call :stage "%STAGE%"
+if errorlevel 1 exit /b 1
+if defined INSTALL_ROOT (
+    if not defined CONFIRM (
+        echo [FAIL] --install writes outside this project and needs --yes.
+        exit /b 2
+    )
+    call :install "%INSTALL_ROOT%"
+    if errorlevel 1 exit /b 1
+) else (
+    echo [PASS] staged at %STAGE%
+)
+exit /b 0
+
+rem ---- stage ----------------------------------------------------------------
+:stage
+set "TARGET=%~1"
+if not exist "%ASI%" (
+    echo [FAIL] missing ASI: %ASI%
+    exit /b 1
+)
+if not exist "%SRC_DATA%\locations.csv" (
+    echo [FAIL] missing %SRC_DATA%\locations.csv
+    exit /b 1
+)
+if not exist "%SRC_DATA%\catalogue.csv" (
+    echo [FAIL] missing %SRC_DATA%\catalogue.csv
+    exit /b 1
+)
+
+if not exist "%TARGET%\Kerosene\addons\%ADDON_ID%" mkdir "%TARGET%\Kerosene\addons\%ADDON_ID%"
+if not exist "%TARGET%\Kerosene\addons\%ADDON_ID%" (
+    echo [FAIL] cannot create %TARGET%
+    exit /b 1
+)
+
+copy /Y "%ASI%" "%TARGET%\GTAVI-Restoration.asi" >nul || (
+    echo [FAIL] could not copy the ASI
+    exit /b 1
+)
+copy /Y "%SRC_DATA%\locations.csv" "%TARGET%\Kerosene\addons\%ADDON_ID%\locations.csv" >nul || (
+    echo [FAIL] could not copy locations.csv
+    exit /b 1
+)
+copy /Y "%SRC_DATA%\catalogue.csv" "%TARGET%\Kerosene\addons\%ADDON_ID%\catalogue.csv" >nul || (
+    echo [FAIL] could not copy catalogue.csv
+    exit /b 1
+)
+
+call :hash "%TARGET%\GTAVI-Restoration.asi"
+if errorlevel 1 exit /b 1
+set "H_ASI=!HASH!"
+call :hash "%TARGET%\Kerosene\addons\%ADDON_ID%\locations.csv"
+if errorlevel 1 exit /b 1
+set "H_LOC=!HASH!"
+call :hash "%TARGET%\Kerosene\addons\%ADDON_ID%\catalogue.csv"
+if errorlevel 1 exit /b 1
+set "H_CAT=!HASH!"
+
+echo !H_ASI! *GTAVI-Restoration.asi>"%TARGET%\manifest.txt"
+echo !H_LOC! *Kerosene\addons\%ADDON_ID%\locations.csv>>"%TARGET%\manifest.txt"
+echo !H_CAT! *Kerosene\addons\%ADDON_ID%\catalogue.csv>>"%TARGET%\manifest.txt"
+
+call :verify "%TARGET%"
+if errorlevel 1 (
+    echo [FAIL] staged files do not match the manifest
+    exit /b 1
+)
+exit /b 0
+
+rem ---- verify ---------------------------------------------------------------
+:verify
+set "TARGET=%~1"
+set "BAD=0"
+for /f "usebackq tokens=1,* delims=* " %%A in ("%TARGET%\manifest.txt") do (
+    call :hash "%TARGET%\%%B"
+    if /I not "!HASH!"=="%%A" (
+        echo [FAIL] hash mismatch: %%B
+        set "BAD=1"
+    )
+)
+exit /b !BAD!
+
+rem ---- hash -----------------------------------------------------------------
+:hash
+set "HASH="
+for /f "usebackq tokens=*" %%H in (`certutil -hashfile "%~1" SHA256 ^| findstr /r "^[0-9a-fA-F][0-9a-fA-F]"`) do (
+    if not defined HASH set "HASH=%%H"
+)
+if defined HASH set "HASH=!HASH: =!"
+if not defined HASH (
+    echo [FAIL] cannot hash %~1
+    exit /b 1
+)
+exit /b 0
+
+rem ---- install (opt-in) -----------------------------------------------------
+:install
+set "DEST=%~1"
+set "STAMP=%RANDOM%%RANDOM%"
+set "BAK=%DEST%\.restoration-backup\%STAMP%"
+
+if not exist "%DEST%\Kerosene\addons\%ADDON_ID%" mkdir "%DEST%\Kerosene\addons\%ADDON_ID%"
+if not exist "%BAK%\Kerosene\addons\%ADDON_ID%" mkdir "%BAK%\Kerosene\addons\%ADDON_ID%"
+
+rem Record what was there, so a failed copy can be undone exactly.
+if exist "%DEST%\GTAVI-Restoration.asi" copy /Y "%DEST%\GTAVI-Restoration.asi" "%BAK%\" >nul
+if exist "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" copy /Y "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv" "%BAK%\Kerosene\addons\%ADDON_ID%\" >nul
+if exist "%DEST%\Kerosene\addons\%ADDON_ID%\catalogue.csv" copy /Y "%DEST%\Kerosene\addons\%ADDON_ID%\catalogue.csv" "%BAK%\Kerosene\addons\%ADDON_ID%\" >nul
+
+rem CSVs first, ASI last: a half-installed addon with stale data is worse than
+rem one that never loaded.
+copy /Y "%STAGE%\Kerosene\addons\%ADDON_ID%\locations.csv" "%DEST%\Kerosene\addons\%ADDON_ID%\" >nul || goto install_failed
+copy /Y "%STAGE%\Kerosene\addons\%ADDON_ID%\catalogue.csv" "%DEST%\Kerosene\addons\%ADDON_ID%\" >nul || goto install_failed
+copy /Y "%STAGE%\GTAVI-Restoration.asi" "%DEST%\" >nul || goto install_failed
+
+call :hash "%DEST%\GTAVI-Restoration.asi"
+if errorlevel 1 goto install_failed
+set "C_ASI=!HASH!"
+call :hash "%DEST%\Kerosene\addons\%ADDON_ID%\locations.csv"
+set "C_LOC=!HASH!"
+call :hash "%DEST%\Kerosene\addons\%ADDON_ID%\catalogue.csv"
+set "C_CAT=!HASH!"
+if /I "!C_ASI!"=="!H_ASI!" if /I "!C_LOC!"=="!H_LOC!" if /I "!C_CAT!"=="!H_CAT!" goto install_ok
+goto install_failed
+
+:install_ok
+echo [PASS] installed to %DEST% (backup in %BAK%)
+exit /b 0
+
+:install_failed
+echo [FAIL] install failed; restoring the previous payload
+if exist "%BAK%\GTAVI-Restoration.asi" (
+    copy /Y "%BAK%\GTAVI-Restoration.asi" "%DEST%\" >nul
+)
+if exist "%BAK%\Kerosene\addons\%ADDON_ID%\locations.csv" (
+    copy /Y "%BAK%\Kerosene\addons\%ADDON_ID%\locations.csv" "%DEST%\Kerosene\addons\%ADDON_ID%\" >nul
+)
+if exist "%BAK%\Kerosene\addons\%ADDON_ID%\catalogue.csv" (
+    copy /Y "%BAK%\Kerosene\addons\%ADDON_ID%\catalogue.csv" "%DEST%\Kerosene\addons\%ADDON_ID%\" >nul
+)
+exit /b 1
+
+rem ---- self-test ------------------------------------------------------------
+:selftest
+set "TESTROOT=%ROOT%\build\deploy-test"
+rmdir /s /q "%TESTROOT%" 2>nul
+mkdir "%TESTROOT%\stage\Kerosene\addons\%ADDON_ID%" 2>nul
+if not exist "%TESTROOT%\stage\Kerosene\addons\%ADDON_ID%" (
+    echo [FAIL] selftest: cannot create %TESTROOT%
+    exit /b 1
+)
+echo SENTINEL>"%TESTROOT%\stage\Kerosene\addons\%ADDON_ID%\garage.dat"
+
+set "ASI_SAVED=%ASI%"
+set "STAGE_SAVED=%STAGE%"
+set "STAGE=%TESTROOT%\stage"
+
+call :stage "%STAGE%"
+if errorlevel 1 (
+    echo [FAIL] selftest: staging failed
+    goto selftest_end
+)
+if not exist "%STAGE%\Kerosene\addons\%ADDON_ID%\garage.dat" (
+    echo [FAIL] selftest: staging deleted a save file it did not create
+    goto selftest_end
+)
+
+call :stage "%STAGE%"
+if errorlevel 1 (
+    echo [FAIL] selftest: repeat staging failed
+    goto selftest_end
+)
+
+echo TAMPER>>"%STAGE%\GTAVI-Restoration.asi"
+call :verify "%STAGE%"
+if not errorlevel 1 (
+    echo [FAIL] selftest: a tampered payload verified
+    goto selftest_end
+)
+call :stage "%STAGE%"
+if errorlevel 1 (
+    echo [FAIL] selftest: restage after tamper failed
+    goto selftest_end
+)
+
+set "ASI=%TESTROOT%\does-not-exist.asi"
+call :stage "%TESTROOT%\missing"
+set "ASI=%ASI_SAVED%"
+if not errorlevel 1 (
+    echo [FAIL] selftest: a missing ASI was accepted
+    goto selftest_end
+)
+
+echo [PASS] deploy self-test: sentinel kept, repeat ok, tamper caught, missing input refused
+set "STAGE=%STAGE_SAVED%"
+exit /b 0
+
+:selftest_end
+set "STAGE=%STAGE_SAVED%"
+exit /b 1
