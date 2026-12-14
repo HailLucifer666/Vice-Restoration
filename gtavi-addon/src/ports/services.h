@@ -136,11 +136,18 @@ struct IWeaponService {
 };
 
 // ---- IEconomyService -------------------------------------------------------
+// Refund is separate from Credit on purpose: Credit is income and moves
+// TotalEarned, a refund reverses a debit and must not.
+enum class RefundResult : int { Refunded = 0, WalletWriteFailed = 1, Refused = 2 };
+
 struct IEconomyService {
     virtual ~IEconomyService() = default;
     virtual int Cash() = 0;
     virtual bool TrySpend(int amount, const char* reason) = 0;
     virtual void Credit(int amount, const char* reason) = 0;
+    // Reverses a debit. Balance grows, TotalSpent shrinks, TotalEarned is
+    // untouched. The result says whether the reversal reached disk.
+    virtual RefundResult Refund(int amount, const char* reason) = 0;
 };
 
 // ---- IWorldService ---------------------------------------------------------
@@ -157,11 +164,26 @@ struct IBlipService {
 };
 
 // ---- IPersistence ----------------------------------------------------------
+// A boolean read cannot tell "no file" from "I could not read it" from "it did
+// not fit", and the garage has to treat those three differently.
+enum class ReadStatus : int { Ok = 0, Absent = 1, Unreadable = 2, TooLarge = 3 };
+
 struct IPersistence {
     virtual ~IPersistence() = default;
     // Relative to the addon's own data folder, mods\Kerosene\addons\<id>.
     virtual bool Write(const char* name, const void* data, std::size_t bytes) = 0;
-    virtual bool Read(const char* name, void* out, std::size_t bytes, std::size_t* read) = 0;
+    // Reads the primary, falling back to <name>.bak when the primary is
+    // missing, unreadable, zero-byte or larger than `bytes`. `from_backup`
+    // reports which file answered, so a recovered load can be named as one.
+    virtual ReadStatus Read(const char* name, void* out, std::size_t bytes, std::size_t* read,
+                            bool* from_backup) = 0;
+    // Reads <name>.bak alone. A caller that cannot parse the primary uses this
+    // to tell a corrupt file from a recoverable one.
+    virtual ReadStatus ReadBackup(const char* name, void* out, std::size_t bytes,
+                                  std::size_t* read) = 0;
+    // Deletes the primary and leaves <name>.bak alone. After a recovery the bad
+    // primary must go, or the next write copies it over the good backup.
+    virtual bool Remove(const char* name) = 0;
 };
 
 // ---- INotificationService --------------------------------------------------

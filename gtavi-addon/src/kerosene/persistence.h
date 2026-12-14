@@ -32,7 +32,11 @@ public:
     bool configured() const { return dir_[0] != '\0'; }
 
     bool Write(const char* name, const void* data, std::size_t bytes) override;
-    bool Read(const char* name, void* out, std::size_t bytes, std::size_t* read) override;
+    ports::ReadStatus Read(const char* name, void* out, std::size_t bytes, std::size_t* read,
+                           bool* from_backup) override;
+    ports::ReadStatus ReadBackup(const char* name, void* out, std::size_t bytes,
+                                 std::size_t* read) override;
+    bool Remove(const char* name) override;
 
 private:
     bool BuildPath(char* out, std::size_t capacity, const char* name, const char* suffix) const;

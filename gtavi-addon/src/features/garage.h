@@ -28,6 +28,27 @@ enum class VehicleState : int { Stored = 0, Out = 1, Destroyed = 2 };
 enum class Owner : int { Unknown = 0, Jason = 1, Lucia = 2, Shared = 4 };
 enum class Category : int { Standard = 0, Supercar = 1, Sports = 2, Motorcycle = 3, Classic = 4 };
 
+// What startup found on disk. The page and the log both name this, so a player
+// whose garage came back from .bak can tell that from a clean load.
+enum class LoadOutcome : int {
+    Unavailable = 0,  // no persistence service: nothing can be read or written
+    Fresh = 1,        // no file: first launch
+    Loaded = 2,       // primary parsed
+    Recovered = 3,    // primary unusable, backup parsed
+    Blocked = 4,      // a file exists but neither copy parses: never overwrite
+};
+
+inline const char* LoadOutcomeName(LoadOutcome outcome) {
+    switch (outcome) {
+        case LoadOutcome::Unavailable: return "unavailable (no save folder)";
+        case LoadOutcome::Fresh: return "fresh (no ledger yet)";
+        case LoadOutcome::Loaded: return "loaded";
+        case LoadOutcome::Recovered: return "recovered from backup";
+        case LoadOutcome::Blocked: return "BLOCKED";
+    }
+    return "?";
+}
+
 // Mirrors the C# GarageOpStatus numbering so the two suites can be read together.
 enum class OpStatus : int {
     Succeeded = 0,
@@ -143,12 +164,21 @@ public:
 
     // ---- persistence -------------------------------------------------------
     static constexpr const char* kFileName = "garage.dat";
-    static constexpr const char* kSchema = "GARAGE_SCHEMA=2";
+    static constexpr const char* kSchema = "GARAGE_SCHEMA=3";
+    static constexpr const char* kIntentFileName = "purchase.intent";
+    static constexpr const char* kRejectedFileName = "garage.rejected";
 
     bool SaveState();
-    // Returns false when there is no file (a fresh start, which is fine) or when
-    // the file is unusable (which sets LedgerCorrupt and blocks all writes).
-    bool LoadState();
+    // Reads the ledger at startup. A parse failure retries the .bak the previous
+    // write left behind; only both failing latches corrupt. Never returns a
+    // bare bool, because "fresh" and "unreadable" need different messages.
+    LoadOutcome LoadState();
+    LoadOutcome LastLoad() const { return last_load_; }
+    const char* LastLoadDetail() const { return load_detail_; }
+    int QuarantinedCount() const { return quarantined_count_; }
+    // Set when a purchase intent could not be refunded. Buying stays blocked
+    // until a later launch can finish the refund.
+    bool PurchasesBlocked() const { return purchases_blocked_; }
     bool corrupt() const { return ledger_corrupt_; }
 
     // In-memory only, for tests that want a clean slate.
@@ -162,7 +192,16 @@ private:
     int FindFreeSlot(const GarageDef& garage) const;
     Record* AddRecord();
     bool Serialize(char* out, std::size_t capacity, std::size_t* written) const;
-    bool Parse(const char* text, std::size_t bytes);
+    bool Parse(const char* text, std::size_t bytes, char (*rejected)[96], int* rejected_count);
+
+    // The purchase intent closes the crash window between the wallet debit and
+    // the ledger commit. Idempotent by construction: it is deleted only when
+    // the thing it describes is on disk.
+    bool WritePurchaseIntent(const char* op, const char* item, const char* garage_id, int slot,
+                             int price);
+    void ReplayPurchaseIntent();
+    bool SaveRejected(const char (*rejected)[96], int rejected_count);
+    ports::RefundResult RefundDebit(int amount, const char* reason);
 
     ports::Services services_{};
     GarageDef garages_[kMaxGarages]{};
@@ -177,6 +216,11 @@ private:
     Owner viewer_ = Owner::Unknown;
     bool share_across_characters_ = false;
     bool ledger_corrupt_ = false;
+
+    LoadOutcome last_load_ = LoadOutcome::Fresh;
+    char load_detail_[64] = {};
+    int quarantined_count_ = 0;
+    bool purchases_blocked_ = false;
 };
 
 }  // namespace gta6::features

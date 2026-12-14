@@ -1,6 +1,7 @@
 #include "features/garage.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "data/model_catalog.h"
@@ -298,6 +299,10 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
+    if (purchases_blocked_) {
+        return Fail(OpStatus::PersistenceFailed,
+                    "An earlier purchase could not be refunded; buying stays blocked this session.");
+    }
 
     const GarageDef* g = FindGarage(content_id);
     if (g == nullptr) return Fail(OpStatus::UnknownGarage, "Unknown garage.");
@@ -308,7 +313,15 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
     if (economy->Cash() < g->price) {
         return Fail(OpStatus::InsufficientFunds, "Not enough cash for this garage.");
     }
+
+    // Record what is about to happen before the debit. A crash between the two
+    // writes is then a refund at next launch, not a silent loss.
+    if (!WritePurchaseIntent("GARAGE", content_id, "", -1, g->price)) {
+        return Fail(OpStatus::PersistenceFailed,
+                    "Could not record the purchase; nothing was charged.");
+    }
     if (!economy->TrySpend(g->price, "BuyGarage")) {
+        if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
         return Fail(OpStatus::PersistenceFailed,
                     "Wallet could not be saved; the garage was not bought.");
     }
@@ -325,9 +338,19 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
         for (int i = 0; i < garage_count_; ++i) {
             if (EqualsIgnoreCase(garages_[i].content_id, content_id)) garages_[i].owned = false;
         }
-        economy->Credit(g->price, "RefundGarage");
-        return Fail(OpStatus::PersistenceFailed, "Save failed; cash refunded.");
+        const ports::RefundResult refund = RefundDebit(g->price, "RefundGarage");
+        if (refund == ports::RefundResult::Refunded) {
+            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
+            return Fail(OpStatus::PersistenceFailed, "Save failed; cash refunded.");
+        }
+        purchases_blocked_ = true;
+        return Fail(OpStatus::PersistenceFailed,
+                    "Save failed and the refund could not be written; buying is blocked.");
     }
+
+    // Committed. A stale intent would be replayed as "already owned" and
+    // deleted next launch, so a failed remove here is harmless.
+    if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
 
     OpResult ok;
     std::snprintf(ok.message, sizeof ok.message, "Bought %s.", g->name);
@@ -341,6 +364,10 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
+    if (purchases_blocked_) {
+        return Fail(OpStatus::PersistenceFailed,
+                    "An earlier purchase could not be refunded; buying stays blocked this session.");
+    }
 
     const Listing* listing = FindListing(model_id);
     if (listing == nullptr) return Fail(OpStatus::UnknownVehicleModel, "Unknown vehicle model.");
@@ -369,14 +396,27 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
     if (economy->Cash() < listing->price) {
         return Fail(OpStatus::InsufficientFunds, "Not enough cash for this vehicle.");
     }
+
+    // Garage, slot and model are the identity the replay will look for.
+    if (!WritePurchaseIntent("VEHICLE", listing->model_id, target->content_id, slot,
+                             listing->price)) {
+        return Fail(OpStatus::PersistenceFailed,
+                    "Could not record the purchase; nothing was charged.");
+    }
     if (!economy->TrySpend(listing->price, "BuyVehicle")) {
+        if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
         return Fail(OpStatus::PersistenceFailed,
                     "Wallet could not be saved; the vehicle was not bought.");
     }
 
     Record* record = AddRecord();
     if (record == nullptr) {
-        economy->Credit(listing->price, "RefundVehicle");
+        const ports::RefundResult refund = RefundDebit(listing->price, "RefundVehicle");
+        if (refund == ports::RefundResult::Refunded) {
+            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
+        } else {
+            purchases_blocked_ = true;
+        }
         return Fail(OpStatus::GarageFull, "Garage ledger is full.");
     }
     Copy(record->garage_id, sizeof record->garage_id, target->content_id);
@@ -388,9 +428,17 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
 
     if (!SaveState()) {
         --record_count_;  // roll back the just-added record
-        economy->Credit(listing->price, "RefundVehicle");
-        return Fail(OpStatus::PersistenceFailed, "Save failed; cash refunded.");
+        const ports::RefundResult refund = RefundDebit(listing->price, "RefundVehicle");
+        if (refund == ports::RefundResult::Refunded) {
+            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
+            return Fail(OpStatus::PersistenceFailed, "Save failed; cash refunded.");
+        }
+        purchases_blocked_ = true;
+        return Fail(OpStatus::PersistenceFailed,
+                    "Save failed and the refund could not be written; buying is blocked.");
     }
+
+    if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
 
     OpResult ok;
     ok.amount_charged = listing->price;
@@ -668,10 +716,14 @@ void GarageLedger::SlowTick(int /*game_time_ms*/) {
     if (out == nullptr) return;
 
     // An Out record with no live handle is a restart or an Online transition.
-    // Normalise it to Stored and never charge for it.
+    // Normalise it to Stored and never charge for it. If the write fails, put
+    // the record back: memory must not say Stored while disk says Out.
     if (active_out_handle_ == 0) {
         out->state = VehicleState::Stored;
-        SaveState();
+        if (!SaveState()) {
+            out->state = VehicleState::Out;
+            return;
+        }
         return;
     }
 
@@ -737,8 +789,10 @@ bool GarageLedger::Serialize(char* out, std::size_t capacity, std::size_t* writt
     return true;
 }
 
-bool GarageLedger::Parse(const char* text, std::size_t bytes) {
+bool GarageLedger::Parse(const char* text, std::size_t bytes, char (*rejected)[96],
+                         int* rejected_count) {
     if (text == nullptr || bytes == 0) return false;
+    if (rejected_count != nullptr) *rejected_count = 0;
 
     // Split into lines without allocating.
     constexpr int kMaxLines = 160;
@@ -760,10 +814,12 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes) {
     }
 
     if (line_count < 3) return false;
-    if (line_len[0] != std::strlen(kSchema) ||
-        std::memcmp(line_start[0], kSchema, line_len[0]) != 0) {
-        return false;
-    }
+    // Schema 2 is the format before quarantine existed; it is identical on
+    // disk, so an older save loads rather than reading as corrupt.
+    const bool schema_ok = line_len[0] == 15 &&
+                           (std::memcmp(line_start[0], "GARAGE_SCHEMA=2", 15) == 0 ||
+                            std::memcmp(line_start[0], "GARAGE_SCHEMA=3", 15) == 0);
+    if (!schema_ok) return false;
     const char* last = line_start[line_count - 1];
     if (line_len[line_count - 1] != 11 || std::memcmp(last, "END_OF_FILE", 11) != 0) return false;
 
@@ -792,6 +848,17 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes) {
         const char* line = line_start[k];
         const std::size_t len = line_len[k];
 
+        // One unknown id must not cost the player every other car. The line is
+        // set aside in garage.rejected and the rest of the ledger loads.
+        auto quarantine = [&](const char* rejected_line, std::size_t rejected_len) {
+            if (rejected == nullptr || rejected_count == nullptr) return;
+            if (*rejected_count >= 8) return;
+            const std::size_t copy = rejected_len < 95 ? rejected_len : 95;
+            std::memcpy(rejected[*rejected_count], rejected_line, copy);
+            rejected[*rejected_count][copy] = '\0';
+            ++*rejected_count;
+        };
+
         if (len > 5 && std::memcmp(line, "SLOT=", 5) == 0) {
             // One slot fingerprint is all this addon has; accept and move on.
             continue;
@@ -809,7 +876,7 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes) {
                     break;
                 }
             }
-            if (!found) return false;
+            if (!found) quarantine(line, len);
             continue;
         }
         if (len > 4 && std::memcmp(line, "VEH=", 4) == 0) {
@@ -843,7 +910,10 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes) {
             for (int gi = 0; gi < garage_n; ++gi) {
                 if (EqualsIgnoreCase(garages[gi].content_id, parts[0])) g = &garages[gi];
             }
-            if (g == nullptr) return false;
+            if (g == nullptr) {
+                quarantine(line, len);
+                continue;
+            }
 
             int slot = 0;
             for (const char* s = parts[1]; *s != '\0'; ++s) {
@@ -886,6 +956,7 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes) {
     for (int g = 0; g < garage_n; ++g) garages_[g] = garages[g];
     record_count_ = record_n;
     for (int q = 0; q < record_n; ++q) records_[q] = records[q];
+    quarantined_count_ = rejected_count != nullptr ? *rejected_count : 0;
 
     // An Out record with no live handle cannot be out after a restart.
     for (int q = 0; q < record_n; ++q) {
@@ -907,25 +978,204 @@ bool GarageLedger::SaveState() {
     return store->Write(kFileName, text, written);
 }
 
-bool GarageLedger::LoadState() {
-    ledger_corrupt_ = false;
-    ports::IPersistence* store = services_.persistence;
-    if (store == nullptr) return false;
+ports::RefundResult GarageLedger::RefundDebit(int amount, const char* reason) {
+    if (services_.economy == nullptr) return ports::RefundResult::Refused;
+    return services_.economy->Refund(amount, reason);
+}
 
-    char text[16 * 1024];
+bool GarageLedger::WritePurchaseIntent(const char* op, const char* item, const char* garage_id,
+                                       int slot, int price) {
+    ports::IPersistence* store = services_.persistence;
+    if (store == nullptr || op == nullptr || item == nullptr) return false;
+
+    char text[256];
+    const int n = std::snprintf(text, sizeof text,
+                                "PURCHASE_SCHEMA=1\nOP=%s\nITEM=%s\nGARAGE=%s\nSLOT=%d\nPRICE=%d\n",
+                                op, item, garage_id != nullptr ? garage_id : "", slot, price);
+    if (n <= 0 || static_cast<std::size_t>(n) >= sizeof text) return false;
+    return store->Write(kIntentFileName, text, static_cast<std::size_t>(n));
+}
+
+void GarageLedger::ReplayPurchaseIntent() {
+    ports::IPersistence* store = services_.persistence;
+    if (store == nullptr) return;
+
+    char text[256];
     std::size_t read = 0;
-    if (!store->Read(kFileName, text, sizeof text - 1, &read)) {
-        // No file at all is a fresh start, not corruption.
-        return false;
+    bool from_backup = false;
+    if (store->Read(kIntentFileName, text, sizeof text - 1, &read, &from_backup) !=
+            ports::ReadStatus::Ok ||
+        read == 0) {
+        return;
     }
     text[read] = '\0';
 
-    if (!Parse(text, read)) {
-        // A file we cannot parse must never be overwritten.
-        ledger_corrupt_ = true;
-        return false;
+    char op[16] = {};
+    char item[48] = {};
+    char garage_id[48] = {};
+    int slot = -1;
+    int price = 0;
+    const char* cursor = text;
+    while (cursor != nullptr && *cursor != '\0') {
+        const char* line_end = std::strchr(cursor, '\n');
+        const std::size_t len = line_end != nullptr ? static_cast<std::size_t>(line_end - cursor)
+                                                    : std::strlen(cursor);
+        auto value_after = [&](const char* prefix) -> const char* {
+            const std::size_t prefix_len = std::strlen(prefix);
+            if (len <= prefix_len || std::memcmp(cursor, prefix, prefix_len) != 0) return nullptr;
+            return cursor + prefix_len;
+        };
+        auto copy_value = [&](const char* prefix, char* out, std::size_t capacity) {
+            const char* value = value_after(prefix);
+            if (value == nullptr) return;
+            const std::size_t value_len = len - std::strlen(prefix);
+            const std::size_t take = value_len < capacity - 1 ? value_len : capacity - 1;
+            std::memcpy(out, value, take);
+            out[take] = '\0';
+        };
+        copy_value("OP=", op, sizeof op);
+        copy_value("ITEM=", item, sizeof item);
+        copy_value("GARAGE=", garage_id, sizeof garage_id);
+        if (value_after("SLOT=") != nullptr) slot = std::atoi(value_after("SLOT="));
+        if (value_after("PRICE=") != nullptr) price = std::atoi(value_after("PRICE="));
+
+        cursor = line_end != nullptr ? line_end + 1 : nullptr;
     }
-    return true;
+
+    bool completed = false;
+    if (std::strcmp(op, "GARAGE") == 0) {
+        completed = IsGarageOwned(item);
+    } else if (std::strcmp(op, "VEHICLE") == 0) {
+        for (int i = 0; i < record_count_; ++i) {
+            if (records_[i].slot == slot && EqualsIgnoreCase(records_[i].garage_id, garage_id) &&
+                EqualsIgnoreCase(records_[i].model_id, item)) {
+                completed = true;
+                break;
+            }
+        }
+    } else {
+        // An intent this build cannot read must not be refunded blindly.
+        purchases_blocked_ = true;
+        Copy(load_detail_, sizeof load_detail_, "unreadable purchase intent");
+        return;
+    }
+
+    if (completed) {
+        // The purchase landed; only the delete was lost.
+        store->Remove(kIntentFileName);
+        return;
+    }
+
+    if (price <= 0) {
+        store->Remove(kIntentFileName);  // nothing to refund
+        return;
+    }
+
+    const ports::RefundResult refund = RefundDebit(price, "RefundInterruptedPurchase");
+    if (refund == ports::RefundResult::Refunded) {
+        store->Remove(kIntentFileName);
+        return;
+    }
+    purchases_blocked_ = true;
+    Copy(load_detail_, sizeof load_detail_, "purchase refund could not be written");
+}
+
+bool GarageLedger::SaveRejected(const char (*rejected)[96], int rejected_count) {
+    ports::IPersistence* store = services_.persistence;
+    if (store == nullptr) return false;
+    if (rejected_count <= 0) {
+        store->Remove(kRejectedFileName);
+        return true;
+    }
+
+    char text[1024];
+    int used = std::snprintf(text, sizeof text, "GARAGE_REJECTED_SCHEMA=1\n");
+    if (used <= 0 || static_cast<std::size_t>(used) >= sizeof text) return false;
+    for (int i = 0; i < rejected_count; ++i) {
+        const int n = std::snprintf(text + used, sizeof text - static_cast<std::size_t>(used), "%s\n",
+                                    rejected[i]);
+        if (n <= 0 || static_cast<std::size_t>(used + n) >= sizeof text) break;
+        used += n;
+    }
+    return store->Write(kRejectedFileName, text, static_cast<std::size_t>(used));
+}
+
+LoadOutcome GarageLedger::LoadState() {
+    ledger_corrupt_ = false;
+    purchases_blocked_ = false;
+    quarantined_count_ = 0;
+    load_detail_[0] = '\0';
+    last_load_ = LoadOutcome::Unavailable;
+
+    ports::IPersistence* store = services_.persistence;
+    if (store == nullptr) {
+        Copy(load_detail_, sizeof load_detail_, "no save folder");
+        return last_load_;
+    }
+
+    char text[16 * 1024];
+    std::size_t read = 0;
+    bool from_backup = false;
+    const ports::ReadStatus status =
+        store->Read(kFileName, text, sizeof text - 1, &read, &from_backup);
+
+    if (status == ports::ReadStatus::Absent) {
+        // No file is a fresh start. A purchase intent may still be waiting from
+        // a crash before the first ledger write.
+        last_load_ = LoadOutcome::Fresh;
+        ReplayPurchaseIntent();
+        return last_load_;
+    }
+
+    if (status == ports::ReadStatus::Ok && read > 0) {
+        text[read] = '\0';
+        char rejected[8][96] = {};
+        int rejected_count = 0;
+        if (Parse(text, read, rejected, &rejected_count)) {
+            SaveRejected(rejected, rejected_count);
+            last_load_ = from_backup ? LoadOutcome::Recovered : LoadOutcome::Loaded;
+            if (from_backup) {
+                // The bad primary must go, or the next write copies it over the
+                // backup that just saved the player's garage.
+                store->Remove(kFileName);
+            }
+            ReplayPurchaseIntent();
+            return last_load_;
+        }
+    }
+
+    // The primary read but did not parse. A crash-truncated write leaves a
+    // valid-looking prefix, so this is not corruption until the backup also
+    // fails.
+    if (!from_backup) {
+        std::size_t backup_read = 0;
+        if (store->ReadBackup(kFileName, text, sizeof text - 1, &backup_read) ==
+                ports::ReadStatus::Ok &&
+            backup_read > 0) {
+            text[backup_read] = '\0';
+            char rejected[8][96] = {};
+            int rejected_count = 0;
+            if (Parse(text, backup_read, rejected, &rejected_count)) {
+                SaveRejected(rejected, rejected_count);
+                store->Remove(kFileName);
+                last_load_ = LoadOutcome::Recovered;
+                ReplayPurchaseIntent();
+                return last_load_;
+            }
+        }
+    }
+
+    // A file exists that neither copy can be read from. Never overwrite it.
+    ledger_corrupt_ = true;
+    last_load_ = LoadOutcome::Blocked;
+    if (status == ports::ReadStatus::TooLarge) {
+        Copy(load_detail_, sizeof load_detail_, "ledger too large to read whole");
+    } else if (status == ports::ReadStatus::Unreadable) {
+        Copy(load_detail_, sizeof load_detail_, "ledger unreadable");
+    } else {
+        Copy(load_detail_, sizeof load_detail_, "ledger and backup both unparseable");
+    }
+    return last_load_;
 }
 
 }  // namespace gta6::features

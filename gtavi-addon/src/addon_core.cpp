@@ -38,8 +38,29 @@ int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services
 
     restoration_ = new (restoration_storage_) features::Restoration(services);
 
+    // Restore once, before the page reads anything. Without this the garage
+    // starts empty on every launch no matter what is on disk - the defect that
+    // made a bought garage and car vanish on the second launch.
+    const features::LoadOutcome load = restoration_->Restore();
+
     page_ = kerosene::PageContext{};
     page_.restoration = restoration_;
+
+    {
+        const features::GarageLedger& garage = restoration_->garage();
+        int owned = 0;
+        for (int i = 0; i < garage.GarageCount(); ++i) {
+            const features::GarageDef* def = garage.GarageAt(i);
+            if (def != nullptr && def->owned) ++owned;
+        }
+        char line[KEROSENE_MAX_DESCRIPTION];
+        std::snprintf(line, sizeof line,
+                      "restoration: garage ledger %s; %s; owned %d, stored %d, rejected %d",
+                      features::LoadOutcomeName(load), garage.LastLoadDetail(), owned,
+                      garage.StoredCount(features::Owner::Unknown, true), garage.QuarantinedCount());
+        api_.Log(load == features::LoadOutcome::Blocked ? KEROSENE_LOG_ERROR : KEROSENE_LOG_INFO,
+                 line);
+    }
 
     handles_ = kerosene::BuildRestorationPage(api_, &page_);
     if (!handles_.ok()) {

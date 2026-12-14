@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,13 @@ struct Economy final : gta6::ports::IEconomyService {
         ++credit_calls;
         cash += amount;
     }
+    gta6::ports::RefundResult Refund(int amount, const char*) override {
+        ++refund_calls;
+        if (amount <= 0) return gta6::ports::RefundResult::Refused;
+        cash += amount;
+        return gta6::ports::RefundResult::Refunded;
+    }
+    int refund_calls = 0;
 };
 
 }  // namespace
@@ -227,6 +235,48 @@ struct WiredRig {
     fake::World world;
     gta6::addon::Wiring wiring;
     gta6::addon::Instance instance;
+};
+
+std::string ReadWholeFile(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) return {};
+    std::string out;
+    char buffer[4096];
+    std::size_t n = 0;
+    while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) out.append(buffer, n);
+    std::fclose(f);
+    return out;
+}
+
+void SeedLedger(gta6::features::GarageLedger& garage) {
+    garage.RegisterGarage("garage.port_gellhorn", "Port Gellhorn Garage", 100.0f, -200.0f, 30.0f,
+                          40.0f, 6, 30000);
+    garage.RegisterVehicleModel("sultan", "Sultan", 60000, gta6::features::Category::Sports);
+}
+
+// The real Wallet over the in-memory persistence, so one file's write can be
+// failed while the rest of the same purchase succeeds. That is the only way to
+// reach the ledger-failed-but-refund-succeeded path.
+struct LedgerRig {
+    LedgerRig() {
+        wallet.SetPersistence(&store);
+        wallet.AddFunds(1000000);
+        services.persistence = &store;
+        services.economy = &wallet;
+        garage = std::make_unique<gta6::features::GarageLedger>(services);
+        SeedLedger(*garage);
+    }
+
+    std::unique_ptr<gta6::features::GarageLedger> MakeLedger() {
+        auto ledger = std::make_unique<gta6::features::GarageLedger>(services);
+        SeedLedger(*ledger);
+        return ledger;
+    }
+
+    fake::Persistence store;
+    gta6::features::Wallet wallet;
+    gta6::ports::Services services;
+    std::unique_ptr<gta6::features::GarageLedger> garage;
 };
 
 }  // namespace
@@ -908,7 +958,9 @@ TEST(Garage_BuyPersistFailureRefundsAndRollsBack) {
     CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
     const int after_garage = rig.economy.cash;
 
-    rig.world.persistence.fail_write = true;
+    // Fail the ledger write only: the intent and wallet writes land, so the
+    // refund path is the one under test.
+    rig.world.persistence.fail_write_name = gta6::features::GarageLedger::kFileName;
     const auto result = rig.node().garage().TryBuyVehicle("sultan");
     CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
     CHECK_EQ(rig.economy.cash, after_garage);
@@ -1113,6 +1165,330 @@ TEST(Garage_148_ClaimWithInsufficientFundsChangesNothing) {
     CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
 }
 
+// ---- startup restore -------------------------------------------------------
+// Probes, run 2026-12-14. Each mutation was diffed to prove it applied, then
+// the suite was run, then the file was restored:
+//   (a) Instance::Init stops calling Restore()      -> 6 restore/recovery tests
+//   (b) GarageLedger stops retrying .bak            -> Garage_RecoversFromATruncatedPrimary
+//   (c) FilePersistence reports TooLarge as Ok      -> Garage_OversizedLedgerIsBlockedNotParsed,
+//                                                     Persistence_ReportsTooLargeInsteadOfAParsedPrefix
+//   (d) Wallet::Refund ignores its Save() result    -> Intent_RefundWriteFailureBlocksBuyingAndKeepsTheIntent
+//   (e) ReplayPurchaseIntent returns at entry       -> all three Intent_* tests
+//   (f) SlowTick ignores its SaveState() result     -> Garage_SlowTickDoesNotLetMemoryAndDiskDiverge
+//   (g) an unknown garage id fails the whole load   -> Garage_UnknownGarageIdIsQuarantinedNotFatal
+// The restart test itself was written first and watched red for the stated
+// reason (owned 0, stored 0) before any implementation landed.
+
+// The release test, headless: buy through the page rows, destroy every object,
+// build fresh ones on the same directory, and never call LoadState by hand.
+TEST(Init_RestoresPaidGarageAndCar) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("wired_restart");
+    int first_balance = 0;
+
+    {
+        WiredRig first(root);
+        CHECK(first.wiring.wallet().AddFunds(1000000));
+        first.kerosene.Press(gta6::kerosene::labels::kBuyGaragePortGellhorn);
+        CHECK(first.node().garage().IsGarageOwned("garage.port_gellhorn"));
+
+        // The list row: select the first listing as the player would.
+        fake::ItemRecord* list = first.kerosene.FindMutable(gta6::kerosene::labels::kBuyVehicle);
+        CHECK(list != nullptr);
+        if (list != nullptr && list->int_fn != nullptr) list->int_fn(list->user, 0);
+        CHECK_EQ(first.node().garage().RecordCount(), 1);
+        first_balance = first.wiring.wallet().Balance();
+        CHECK_EQ(first_balance, 1000000 - 30000 - 650000);
+    }
+
+    WiredRig second(root);
+    CHECK_EQ(second.wiring.wallet().Balance(), first_balance);
+    CHECK(second.node().garage().IsGarageOwned("garage.port_gellhorn"));
+    CHECK_EQ(second.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+    CHECK(!second.node().garage().LedgerCorrupt());
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_RecoversFromATruncatedPrimary) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("garage_truncated");
+    {
+        WiredRig rig(root);
+        CHECK(rig.wiring.wallet().AddFunds(1000000));
+        CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+        CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+        CHECK(rig.node().garage().SaveState());  // .bak now holds both purchases
+    }
+
+    const std::string dir = root + "\\addons\\com.classicgta.gtavi-restoration\\";
+    // A crash mid-fwrite leaves a truncated, non-empty primary. This is the
+    // shape the old fallback could not see: it looked only for zero bytes.
+    WriteFixtureFile(dir + "garage.dat",
+                     "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n");
+
+    WiredRig second(root);
+    CHECK_EQ(second.node().garage().LastLoad(), gta6::features::LoadOutcome::Recovered);
+    CHECK(second.node().garage().IsGarageOwned("garage.port_gellhorn"));
+    CHECK_EQ(second.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+    CHECK(!second.node().garage().LedgerCorrupt());
+    CHECK(fs::exists(dir + "garage.dat.bak"));
+    // The bad primary is discarded so the next write cannot poison the backup.
+    CHECK(!fs::exists(dir + "garage.dat"));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_RecoversFromAZeroBytePrimary) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("garage_zero");
+    {
+        WiredRig rig(root);
+        CHECK(rig.wiring.wallet().AddFunds(1000000));
+        CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+        CHECK(rig.node().garage().SaveState());
+    }
+
+    const std::string dir = root + "\\addons\\com.classicgta.gtavi-restoration\\";
+    WriteFixtureFile(dir + "garage.dat", "");
+
+    WiredRig second(root);
+    CHECK_EQ(second.node().garage().LastLoad(), gta6::features::LoadOutcome::Recovered);
+    CHECK(second.node().garage().IsGarageOwned("garage.port_gellhorn"));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_BothCopiesCorruptBlocksAndLeavesThemAlone) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("garage_corrupt_both");
+    const std::string dir = PrepareDataDir(root);
+    WriteFixtureFile(dir + "garage.dat", "NOT A LEDGER AT ALL\n");
+    WriteFixtureFile(dir + "garage.dat.bak", "ALSO NOT A LEDGER\n");
+    const std::string primary_before = ReadWholeFile(dir + "garage.dat");
+
+    WiredRig rig(root);
+    CHECK_EQ(rig.node().garage().LastLoad(), gta6::features::LoadOutcome::Blocked);
+    CHECK(rig.node().garage().LedgerCorrupt());
+    CHECK_STR(ReadWholeFile(dir + "garage.dat"), primary_before);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_OversizedLedgerIsBlockedNotParsed) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("garage_oversized");
+    const std::string dir = PrepareDataDir(root);
+    const std::string huge(300 * 1024, 'X');
+    WriteFixtureFile(dir + "garage.dat", huge.c_str());
+    std::error_code ec;
+    fs::remove(dir + "garage.dat.bak", ec);
+    ec.clear();
+    const std::string primary_before = ReadWholeFile(dir + "garage.dat");
+
+    WiredRig rig(root);
+    CHECK_EQ(rig.node().garage().LastLoad(), gta6::features::LoadOutcome::Blocked);
+    CHECK(rig.node().garage().LedgerCorrupt());
+    CHECK(std::strstr(rig.node().garage().LastLoadDetail(), "too large") != nullptr);
+    CHECK_STR(ReadWholeFile(dir + "garage.dat"), primary_before);
+
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_UnreadableLedgerIsBlocked) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("garage_unreadable");
+    const std::string dir = PrepareDataDir(root);
+    std::error_code ec;
+    // A directory where the file should be: fopen fails with EACCES, not ENOENT.
+    fs::create_directories(dir + "garage.dat", ec);
+    fs::create_directories(dir + "garage.dat.bak", ec);
+
+    WiredRig rig(root);
+    CHECK_EQ(rig.node().garage().LastLoad(), gta6::features::LoadOutcome::Blocked);
+    CHECK(rig.node().garage().LedgerCorrupt());
+    CHECK(std::strstr(rig.node().garage().LastLoadDetail(), "unreadable") != nullptr);
+
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_UnknownGarageIdIsQuarantinedNotFatal) {
+    Rig rig;
+    rig.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "GARAGE=garage.removed_by_a_patch\n"
+        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
+        "RECORD_COUNT=4\nEND_OF_FILE\n";
+
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
+    CHECK(rig.node().garage().IsGarageOwned("garage.port_gellhorn"));
+    CHECK_EQ(rig.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
+    CHECK_EQ(rig.node().garage().QuarantinedCount(), 1);
+
+    const auto rejected = rig.world.persistence.files.find("garage.rejected");
+    CHECK(rejected != rig.world.persistence.files.end());
+    if (rejected != rig.world.persistence.files.end()) {
+        CHECK(rejected->second.find("garage.removed_by_a_patch") != std::string::npos);
+    }
+}
+
+TEST(Wallet_RecoversFromATruncatedPrimary) {
+    fake::Persistence store;
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    CHECK(wallet.AddFunds(1000));
+    CHECK(wallet.AddFunds(500));  // .bak now holds the 1000 state
+
+    store.files["wallet.dat"] = "WALLET_SCHEMA=1\nBALANCE=7";  // truncated
+
+    gta6::features::Wallet loaded;
+    loaded.SetPersistence(&store);
+    CHECK(loaded.Load());
+    CHECK_EQ(loaded.Balance(), 1000);
+    CHECK(!loaded.corrupt());
+    CHECK(store.files.find("wallet.dat") == store.files.end());
+}
+
+TEST(Wallet_RefundReversesTheDebitAndLeavesEarningsAlone) {
+    fake::Persistence store;
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    CHECK(wallet.AddFunds(1000));
+    CHECK(wallet.TrySpend(300, "Test"));
+    CHECK_EQ(wallet.Balance(), 700);
+    CHECK_EQ(wallet.TotalSpent(), 300);
+
+    CHECK_EQ(wallet.Refund(300, "TestRefund"), gta6::ports::RefundResult::Refunded);
+    CHECK_EQ(wallet.Balance(), 1000);
+    CHECK_EQ(wallet.TotalSpent(), 0);
+    // A refund is not income: lifetime earnings must not move.
+    CHECK_EQ(wallet.TotalEarned(), 0);
+
+    gta6::features::Wallet reloaded;
+    reloaded.SetPersistence(&store);
+    CHECK(reloaded.Load());
+    CHECK_EQ(reloaded.Balance(), 1000);
+    CHECK_EQ(reloaded.TotalSpent(), 0);
+    CHECK_EQ(reloaded.TotalEarned(), 0);
+}
+
+TEST(Garage_LedgerWriteFailureRefundsWithoutInflatingEarnings) {
+    LedgerRig rig;
+    rig.store.fail_write_name = gta6::features::GarageLedger::kFileName;
+
+    const auto result = rig.garage->TryBuyGarage("garage.port_gellhorn");
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(std::strstr(result.message, "cash refunded") != nullptr);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    CHECK_EQ(rig.wallet.TotalSpent(), 0);
+    CHECK_EQ(rig.wallet.TotalEarned(), 0);
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
+          rig.store.files.end());
+
+    // The debit is reversed on disk too, not only in memory.
+    rig.store.fail_write_name.clear();
+    gta6::features::Wallet reloaded;
+    reloaded.SetPersistence(&rig.store);
+    CHECK(reloaded.Load());
+    CHECK_EQ(reloaded.Balance(), 1000000);
+    CHECK(!reloaded.corrupt());
+}
+
+TEST(Intent_CrashBetweenDebitAndLedgerIsRefundedOnce) {
+    LedgerRig rig;
+    CHECK(rig.wallet.TrySpend(30000, "BuyGarage"));  // debit landed; ledger never did
+    rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
+        "PURCHASE_SCHEMA=1\nOP=GARAGE\nITEM=garage.port_gellhorn\nGARAGE=\nSLOT=-1\n"
+        "PRICE=30000\n";
+
+    auto first = rig.MakeLedger();
+    CHECK_EQ(first->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
+          rig.store.files.end());
+
+    // The intent is gone, so a second launch cannot refund it again.
+    auto again = rig.MakeLedger();
+    CHECK_EQ(again->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+}
+
+TEST(Intent_CompletedPurchaseIsDeletedNotRefunded) {
+    LedgerRig rig;
+    CHECK(rig.wallet.SetBalance(970000));  // the charge already happened
+    rig.store.files["garage.dat"] =
+        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "RECORD_COUNT=2\nEND_OF_FILE\n";
+    rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
+        "PURCHASE_SCHEMA=1\nOP=GARAGE\nITEM=garage.port_gellhorn\nGARAGE=\nSLOT=-1\n"
+        "PRICE=30000\n";
+
+    auto ledger = rig.MakeLedger();
+    CHECK_EQ(ledger->LoadState(), gta6::features::LoadOutcome::Loaded);
+    CHECK_EQ(rig.wallet.Balance(), 970000);
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
+          rig.store.files.end());
+}
+
+TEST(Intent_RefundWriteFailureBlocksBuyingAndKeepsTheIntent) {
+    LedgerRig rig;
+    CHECK(rig.wallet.TrySpend(30000, "BuyGarage"));
+    rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
+        "PURCHASE_SCHEMA=1\nOP=GARAGE\nITEM=garage.port_gellhorn\nGARAGE=\nSLOT=-1\n"
+        "PRICE=30000\n";
+    rig.store.fail_write_name = gta6::features::Wallet::kFileName;
+
+    auto first = rig.MakeLedger();
+    CHECK_EQ(first->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK(first->PurchasesBlocked());
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) !=
+          rig.store.files.end());
+    const auto refused = first->TryBuyGarage("garage.port_gellhorn");
+    CHECK_EQ(refused.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(std::strstr(refused.message, "blocked") != nullptr);
+
+    // A later launch can write again: the refund lands exactly once.
+    rig.store.fail_write_name.clear();
+    auto second = rig.MakeLedger();
+    CHECK_EQ(second->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK(!second->PurchasesBlocked());
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
+          rig.store.files.end());
+}
+
+TEST(Garage_SlowTickDoesNotLetMemoryAndDiskDiverge) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+
+    // An Online transition drops the runtime handle and leaves the record Out.
+    rig.world.player.online = true;
+    rig.node().garage().SlowTick(1000);
+    rig.world.player.online = false;
+
+    // The normalising write fails: memory must keep saying Out, matching disk.
+    rig.world.persistence.fail_write_name = gta6::features::GarageLedger::kFileName;
+    rig.node().garage().SlowTick(2000);
+    CHECK(rig.node().garage().RecordAt(0) != nullptr);
+    if (rig.node().garage().RecordAt(0) != nullptr) {
+        CHECK_EQ(rig.node().garage().RecordAt(0)->state, gta6::features::VehicleState::Out);
+    }
+
+    rig.world.persistence.fail_write_name.clear();
+    rig.node().garage().SlowTick(3000);
+    CHECK(rig.node().garage().RecordAt(0) != nullptr);
+    if (rig.node().garage().RecordAt(0) != nullptr) {
+        CHECK_EQ(rig.node().garage().RecordAt(0)->state, gta6::features::VehicleState::Stored);
+    }
+}
+
 TEST(LoadState_DoesNotCharge_OnHandCopiedFiles) {
     Rig rig;
     rig.economy.cash = 1000000;
@@ -1123,7 +1499,7 @@ TEST(LoadState_DoesNotCharge_OnHandCopiedFiles) {
 
     Rig restarted;
     restarted.world.persistence.files = rig.world.persistence.files;
-    CHECK(restarted.node().garage().LoadState());
+    CHECK_EQ(restarted.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
 
     CHECK_EQ(restarted.node().garage().StoredCount(gta6::features::Owner::Unknown, true), 1);
     CHECK(!restarted.node().garage().HasActiveOut());
@@ -1141,7 +1517,7 @@ TEST(Garage_150_CorruptLedgerRefusesLoadAndBlocksEveryOperation) {
         "GARAGE_SCHEMA=2\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
         "VEH=garage.port_gellhorn|0|sultan|Corrupted|Shared|0\n"
         "RECORD_COUNT=3\nEND_OF_FILE\n";
-    CHECK(!rig.node().garage().LoadState());
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Blocked);
     CHECK(rig.node().garage().corrupt());
 
     rig.economy.cash = 1000000;
@@ -1161,8 +1537,8 @@ TEST(Garage_DuplicateSlotOnDiskIsRejected) {
         "GARAGE_SCHEMA=2\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
         "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
         "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
-        "RECORD_COUNT=4\nEND_OF_FILE\n";
-    CHECK(!rig.node().garage().LoadState());
+             "RECORD_COUNT=4\nEND_OF_FILE\n";
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Blocked);
     CHECK(rig.node().garage().corrupt());
 }
 
@@ -1173,7 +1549,7 @@ TEST(Garage_MultipleOutRecordsOnDiskAreRejected) {
         "VEH=garage.port_gellhorn|0|sultan|Out|Shared|0\n"
         "VEH=garage.port_gellhorn|1|sultan|Out|Shared|0\n"
         "RECORD_COUNT=4\nEND_OF_FILE\n";
-    CHECK(!rig.node().garage().LoadState());
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Blocked);
 }
 
 TEST(Garage_143_OnlineBlocksEveryGarageOperation) {
@@ -1833,6 +2209,38 @@ TEST(Wiring_RefusedRebuildDoesNotLeaveStalePointers) {
 
 // ---- persistence backup ----------------------------------------------------
 
+TEST(Persistence_ReportsTooLargeInsteadOfAParsedPrefix) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("persistence_large");
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    CHECK(!ec);
+
+    gta6::kerosene::FilePersistence store;
+    const std::string prefix = root + "\\";
+    store.SetDataDir(prefix.c_str());
+
+    const std::string big(100, 'A');
+    CHECK(store.Write("garage.dat", big.data(), big.size()));
+
+    char out[32] = {};
+    std::size_t read = 0;
+    bool from_backup = false;
+    CHECK_EQ(store.Read("garage.dat", out, sizeof out, &read, &from_backup),
+             gta6::ports::ReadStatus::TooLarge);
+    CHECK_EQ(read, static_cast<std::size_t>(0));
+
+    // A file that exactly fits is still readable: the guard must not fire on
+    // the boundary it is supposed to allow.
+    const std::string exact(32, 'B');
+    CHECK(store.Write("garage.dat", exact.data(), exact.size()));
+    CHECK_EQ(store.Read("garage.dat", out, sizeof out, &read, &from_backup),
+             gta6::ports::ReadStatus::Ok);
+    CHECK_EQ(read, static_cast<std::size_t>(32));
+
+    fs::remove_all(root, ec);
+}
+
 TEST(Persistence_ReadFallsBackToTheBackup) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -1858,7 +2266,10 @@ TEST(Persistence_ReadFallsBackToTheBackup) {
     CHECK(!ec);
     char out[32] = {};
     std::size_t read = 0;
-    CHECK(store.Read("wallet.dat", out, sizeof out, &read));
+    bool from_backup = false;
+    CHECK_EQ(store.Read("wallet.dat", out, sizeof out, &read, &from_backup),
+             gta6::ports::ReadStatus::Ok);
+    CHECK(from_backup);
     CHECK_EQ(read, static_cast<std::size_t>(5));
     CHECK_STR(std::string(out, read), "first");
 
@@ -1868,7 +2279,10 @@ TEST(Persistence_ReadFallsBackToTheBackup) {
     if (truncated != nullptr) std::fclose(truncated);
     std::memset(out, 0, sizeof out);
     read = 0;
-    CHECK(store.Read("wallet.dat", out, sizeof out, &read));
+    from_backup = false;
+    CHECK_EQ(store.Read("wallet.dat", out, sizeof out, &read, &from_backup),
+             gta6::ports::ReadStatus::Ok);
+    CHECK(from_backup);
     CHECK_EQ(read, static_cast<std::size_t>(5));
     CHECK_STR(std::string(out, read), "first");
 

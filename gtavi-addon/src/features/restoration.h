@@ -77,6 +77,13 @@ public:
     bool SetSwitch(Switch which, bool on);
     void SetMaster(bool on);
 
+    // Startup restore. Called once by Instance::Init after the definitions are
+    // registered and before the page is built, so every readout reflects disk.
+    // Full restart only: a hot reload in the same process may still have a live
+    // personal vehicle, and reconciling that needs a handle hand-off (out of
+    // scope; the ledger normalises Out to Stored on load).
+    LoadOutcome Restore() { return garage_.LoadState(); }
+
     // The scheduler, driven by the addon's per-frame tick.
     void Tick(double dt_seconds);
 

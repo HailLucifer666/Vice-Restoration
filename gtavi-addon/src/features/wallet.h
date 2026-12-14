@@ -43,6 +43,7 @@ public:
     int Cash() override { return balance_; }
     bool TrySpend(int amount, const char* reason) override;
     void Credit(int amount, const char* reason) override;
+    ports::RefundResult Refund(int amount, const char* reason) override;
 
     // ---- wallet management -------------------------------------------------
     // Adds money and persists. Returns false only when the write failed, in
@@ -57,6 +58,8 @@ public:
     bool Load();
 
 private:
+    bool ParseBytes(char* text, std::size_t bytes);
+
     ports::IPersistence* store_ = nullptr;
     int balance_ = 0;
     int total_spent_ = 0;

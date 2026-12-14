@@ -106,7 +106,8 @@ void ShowGarage(void* user, char* out, uint32_t capacity) {
     }
     const features::GarageLedger& g = r->garage();
     if (g.corrupt()) {
-        std::snprintf(out, capacity, "LEDGER CORRUPT - refusing all garage changes");
+        std::snprintf(out, capacity, "LEDGER CORRUPT (%s) - refusing all garage changes",
+                      g.LastLoadDetail());
         return;
     }
     int owned = 0;
@@ -115,9 +116,10 @@ void ShowGarage(void* user, char* out, uint32_t capacity) {
         if (def != nullptr && def->owned) ++owned;
     }
     const int destroyed = g.DestroyedCount();
-    std::snprintf(out, capacity, "owned %d - stored %d - out %s - destroyed %d - claim $%d", owned,
+    std::snprintf(out, capacity, "owned %d - stored %d - out %s - destroyed %d - claim $%d%s", owned,
                   g.StoredCount(features::Owner::Unknown, false), g.HasActiveOut() ? "yes" : "no",
-                  destroyed, g.PendingClaimFee());
+                  destroyed, g.PendingClaimFee(),
+                  g.LastLoad() == features::LoadOutcome::Recovered ? " - recovered from backup" : "");
 }
 
 void OnGrantArsenal(void* user) {

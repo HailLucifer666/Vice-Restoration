@@ -143,27 +143,60 @@ struct Vehicle final : gta6::ports::IVehicleService {
     void MarkNoLongerNeeded(int) override { ++mark_calls; }
 };
 
-// In-memory persistence. `fail_write` exercises the refund and rollback paths.
+// In-memory persistence. `fail_write` refuses every write; `fail_write_name`
+// refuses one file, which is how a ledger write is failed while the wallet
+// write in the same transaction still succeeds.
 struct Persistence final : gta6::ports::IPersistence {
     std::map<std::string, std::string> files;
     bool fail_write = false;
+    std::string fail_write_name;
+    bool fail_remove = false;
     int writes = 0;
 
     bool Write(const char* name, const void* data, std::size_t bytes) override {
         ++writes;
         if (fail_write || name == nullptr) return false;
+        if (!fail_write_name.empty() && fail_write_name == name) return false;
+        // Mirrors FilePersistence: the previous primary becomes <name>.bak.
+        const auto previous = files.find(name);
+        if (previous != files.end()) files[std::string(name) + ".bak"] = previous->second;
         files[name] = std::string(static_cast<const char*>(data), bytes);
         return true;
     }
-    bool Read(const char* name, void* out, std::size_t bytes, std::size_t* read) override {
+    gta6::ports::ReadStatus Read(const char* name, void* out, std::size_t bytes, std::size_t* read,
+                                 bool* from_backup) override {
         if (read != nullptr) *read = 0;
-        if (name == nullptr || out == nullptr) return false;
+        if (from_backup != nullptr) *from_backup = false;
+        if (name == nullptr || out == nullptr) return gta6::ports::ReadStatus::Unreadable;
+
         const auto it = files.find(name);
-        if (it == files.end()) return false;
-        const std::size_t n = it->second.size() < bytes ? it->second.size() : bytes;
-        std::memcpy(out, it->second.data(), n);
-        if (read != nullptr) *read = n;
-        return true;
+        if (it == files.end() || it->second.empty()) {
+            const gta6::ports::ReadStatus backup = ReadBackup(name, out, bytes, read);
+            if (backup == gta6::ports::ReadStatus::Ok &&
+                (read == nullptr || *read > 0)) {
+                if (from_backup != nullptr) *from_backup = true;
+            }
+            return backup;
+        }
+        if (it->second.size() > bytes) return gta6::ports::ReadStatus::TooLarge;
+        std::memcpy(out, it->second.data(), it->second.size());
+        if (read != nullptr) *read = it->second.size();
+        return gta6::ports::ReadStatus::Ok;
+    }
+    gta6::ports::ReadStatus ReadBackup(const char* name, void* out, std::size_t bytes,
+                                       std::size_t* read) override {
+        if (read != nullptr) *read = 0;
+        if (name == nullptr || out == nullptr) return gta6::ports::ReadStatus::Unreadable;
+        const auto it = files.find(std::string(name) + ".bak");
+        if (it == files.end()) return gta6::ports::ReadStatus::Absent;
+        if (it->second.size() > bytes) return gta6::ports::ReadStatus::TooLarge;
+        std::memcpy(out, it->second.data(), it->second.size());
+        if (read != nullptr) *read = it->second.size();
+        return gta6::ports::ReadStatus::Ok;
+    }
+    bool Remove(const char* name) override {
+        if (fail_remove || name == nullptr) return false;
+        return files.erase(name) > 0;
     }
 };
 
