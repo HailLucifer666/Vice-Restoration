@@ -27,7 +27,7 @@
     {
       "id": "A3-recovery",
       "criterion": "A truncated-but-non-empty primary recovers from .bak; only both-fail latches corrupt; an oversized read is TooLarge, never a parsed prefix.",
-      "check": "build\\dist\\gtavi_tests.exe (Persistence_*, Garage_152_* recovery tests)"
+      "check": "build\\dist\\gtavi_tests.exe (Persistence_*, Garage_RecoversFromA*, Garage_BothCopiesCorrupt*, Garage_Oversized*)"
     },
     {
       "id": "A4-money",

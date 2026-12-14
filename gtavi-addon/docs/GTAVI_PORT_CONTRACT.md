@@ -205,6 +205,13 @@ models and **prices transfer, model names do not**.
 
 ## 5. Test contract: 170 C# tests → C++
 
+> **Correction, 2026-12-15 (release gate).** The suite at this commit registers
+> **136** tests, not 170: `tests/ClassicGTA.Tests/Program.cs:43` guards
+> `expectedMinTests = 136`, and the count is 124 `yield return Pair(...)` rows
+> plus 12 direct tests. The README badge (`136/136`) is accurate; the paragraphs
+> and mapping below were written against a planned 170-test target. Treat C#
+> IDs above 136 as planned, not present.
+
 Verified on this machine: 12 tests registered in `Program.cs` plus 158
 `yield return Pair(...)` across the other files, IDs contiguous `01`–`170`, no
 duplicates, no gaps. **170 is the real number.**

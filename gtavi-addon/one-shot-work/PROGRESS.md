@@ -165,3 +165,70 @@ happened) is closed by the two-phase record.
 Splitting persistence (Serialize/Parse/LoadState/intent) from operations is the
 right move and is deliberately not smuggled into the review-fix commit. Until
 then, the file's sections are labelled and the tests cover both halves.
+
+---
+
+## Release gate — 2026-12-15
+
+Six auditors (code, security, gap, CI/CD, E2E wiring, performance) ran
+read-only against `leonida/7-review-fixes @ 973497b` (code `8b9589f`, ASI
+`057d46d2…032e09`). Verdict: **BLOCK**, on two BLOCKERs and three HIGHs. All
+five are fixed on `leonida/8-gate-fixes` in `2c20582`, `02d46af`, `4d88979`
+and the records commit that follows them.
+
+What they found, and what was done:
+
+| Severity | Finding | Disposition |
+| --- | --- | --- |
+| BLOCKER | `DEPLOY.md` passed the Larp root to `--install`; the script writes the ASI relative to that argument, so it landed one level above `Larp\mods` where ViceHook never loads it — and still printed PASS. The manual `copy` lines in the same doc were correct, which hid it. | Doc command now `…\Larp\mods`; the script refuses a folder with no `Kerosene.asi` or `ViceHook.dll`; self-test proves the refusal. |
+| BLOCKER | `VEH=` field splitter checked its bound only at the delimiter, so a 63+ character field wrote past `parts[5]` before refusing. Two auditors found it independently; reproduced from source. | Per-character bound in `SplitVehicleFields`; regression test surrounds the buffer with canaries and fails on the old code. |
+| HIGH | Heading conversion inverted: a 3.14 rad node was multiplied by π/180 and became 0.05, so every delivered car faced ~north (acceptance step 3). | `NormalizeHeadingToRadians` converts only degree-shaped values; both branches pinned, source guard pins the call. |
+| HIGH | Every distinct car the player entered took one of eight handle slots and never returned it; ordinary car theft killed delivery for the session. | `HandleTable::Find/Allocate`; the adapter releases only slots it owns. Test pins that Find never allocates. |
+| HIGH | Post-spawn identity hashed the model name, while spawn used the catalogue key. 25 rows in the live `vehicles.txt` carry explicit keys; a catalogue model among them would be delivered once then deleted as "a different vehicle". None of the twelve shipped models is among them. | `ResolveExpectedKey` prefers the table; test pins hash-vs-explicit. |
+| HIGH | No test read `src/addon.cpp`, although `CMakeLists.txt` claimed one did: deleting the `Build`→`Init` calls could ship with a green suite. | Source guard test asserts the exported shell installs services, Build, SetModelCatalog, Init and Shutdown. |
+
+Notes accepted, with owners:
+
+- Four synchronous fsyncs per purchase. The 176–232 ms measurement was taken on
+  the E: HDD, not the F: NVMe the game and saves live on; unmeasured on F:. Owner:
+  operator, observe one purchase in the live run; coalescing intent+wallet into
+  one ledger write is the follow-up.
+- `CI` (`.github/workflows/build.yml`) builds only the C# solution; the addon
+  gate is local by contract. Adding an addon job is follow-up, not a release
+  blocker.
+- Persistence: a failed `.bak` copy is ignored, a failed write retries every
+  250 ms without a log line, and two BOM checks read before checking length.
+  All are in the shipped binary's error path, none is reachable in the
+  acceptance flow.
+- `model_catalog.cpp` puts a 512 KiB zeroed buffer on the init fiber's stack.
+  It has run in game on the Phase C build without a stack fault; moving it to
+  the heap is the follow-up.
+- `docs/GTAVI_PORT_CONTRACT.md` §5 claimed 170 C# tests; the suite at this
+  commit registers 136 (`Program.cs:43`, 124 pairs + 12 direct). Corrected in
+  place. The README badge's 136/136 is accurate.
+
+New artefact after fixes:
+
+| File | SHA-256 |
+| --- | --- |
+| `GTAVI-Restoration.asi` | `82e49470c30162f7a628c5a89dfd0d4de74952e0cc8a2f0910d5dc573dc8600e` |
+| `locations.csv` | `788bdde254d94f8a8d92898b65f523f66ec0fdf332b01336037d8dd84dd0de67` |
+| `catalogue.csv` | `77caaf11a3abb49e3ca9998a03c7b463b272617ee38e622f11480cbe65e30de6` |
+
+346,624 bytes; exports `kerosene_addon_info/init/shutdown`; dependencies
+`ViceHook.dll` + `KERNEL32.dll`. The ASI hash is not reproducible across links
+(the PE carries a timestamp), so this is the hash of the staged artefact, not a
+reproducible identity.
+
+Evidence after fixes: `cmake\test.bat` **170/170 (2226 checks)**; six new
+regression tests, each watched red under a one-line mutation of the code it
+guards, then green again; `cmake\deploy.bat --self-test` PASS including the new
+wrong-root and half-root refusals; staged tree hash-matches the table above.
+A full mutation run on the fixed tree caught **54/54**; the five probes added
+for these fixes (field store, heading direction, expected key, shell order,
+spawned-car allocator) were each re-run alone and caught, so the guard set is
+**59 probes, none missed**.
+
+**Live run: STILL NOT RUN.** Install with the command in `docs/DEPLOY.md`
+(`--install "…\Larp\mods" --yes`, game closed), then the six steps. The
+`observed:` lines above stay empty until it runs.
