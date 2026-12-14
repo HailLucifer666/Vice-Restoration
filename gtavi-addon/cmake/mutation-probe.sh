@@ -20,9 +20,15 @@ cd "$(dirname "$0")/.." || exit 1
 
 PASS=0
 FAIL=0
+# Re-run one probe without the other 53: PROBE_FILTER="line cap" sh cmake/mutation-probe.sh
+FILTER="${PROBE_FILTER:-}"
 
 probe() {
     name="$1"; file="$2"; from="$3"; to="$4"; expect="$5"
+
+    if [ -n "$FILTER" ] && ! printf '%s' "$name" | grep -qi -- "$FILTER"; then
+        return
+    fi
 
     cp "$file" "$file.probe-backup" || { echo "SKIP $name (cannot back up $file)"; return; }
 
@@ -47,7 +53,9 @@ PY
         PASS=$((PASS + 1))
     else
         echo "MISSED  $name  ->  $expect stayed green"
-        printf '%s\n' "$output" | grep -E "^FAIL |tests passed" | head -4
+        # A MISS is either a guard that stopped mattering or a build that never
+        # compiled the mutation; print the tail so the next run can tell which.
+        printf '%s\n' "$output" | tail -20
         FAIL=$((FAIL + 1))
     fi
 
