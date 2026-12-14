@@ -400,6 +400,43 @@ probe "a slot number can overflow" \
       "        // probe: no slot bound" \
       "Garage_ParserRefusesASlotNumberThatCouldOverflow"
 
+# ---- the 2026-12-15 gate fixes ---------------------------------------------
+probe "the VEH field store is unbounded" \
+      src/features/garage.cpp \
+      "            // The store is bounded per character. Checking only at the
+            // delimiter let a 63+ character field write past its row.
+            if (field >= sizeof parts[0] - 1) return false;" \
+      "            // probe: store bound removed
+            if (false) return false;" \
+      "Garage_SplitVehicleFieldsStaysInsideItsRows"
+
+probe "the heading conversion is inverted again" \
+      src/game/road_probe.h \
+      "if (!std::isfinite(heading) || std::fabs(heading) <= 6.3f) return heading;" \
+      "if (!std::isfinite(heading) || std::fabs(heading) >= 6.3f) return heading;" \
+      "RoadSpawn_NormalizesDegreesButNotRadians"
+
+probe "the expected key ignores the table" \
+      src/data/model_catalog.cpp \
+      "        if (entry != nullptr && entry->key != 0) key = entry->key;" \
+      "        // probe: ignore the table" \
+      "Catalog_ExpectedKeyHonoursTheTablesExplicitKey"
+
+probe "the shell builds before it has services" \
+      src/addon.cpp \
+      "    gta6::ports::Services services = gta6::game::InstallViceHookServices();
+    const gta6::ports::Services built = g_wiring.Build(api, services);" \
+      "    const gta6::ports::Services built = g_wiring.Build(api, gta6::ports::Services{});
+    gta6::ports::Services services = gta6::game::InstallViceHookServices();
+    (void)services;" \
+      "Wiring_TheExportedShellCallsBuildThenInit"
+
+probe "the spawned car is tracked as a player target" \
+      src/game/vicehook_game.cpp \
+      "        const int handle = ToId(vehicle);" \
+      "        const int handle = Track(vehicle);" \
+      "Adapter_TargetLookupsDoNotLeakHandleSlots"
+
 # A probe restores the file and touches it, but Ninja may still hold an object
 # built from the mutation if the timestamps are close. The only safe end is a
 # forced rebuild from the restored sources, then the suite. This line is what

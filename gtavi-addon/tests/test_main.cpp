@@ -1771,6 +1771,12 @@ TEST(RoadSpawn_NormalizesDegreesButNotRadians) {
     CHECK(gta6::game::NormalizeHeadingToRadians(359.9f) < 6.2827f);
     CHECK(gta6::game::NormalizeHeadingToRadians(-90.0f) > -1.5713f);
     CHECK(gta6::game::NormalizeHeadingToRadians(-90.0f) < -1.5703f);
+    // Boundary and non-finite: 6.3 stays radians, 6.31 converts, NaN passes
+    // through unchanged for AcceptRoadSpawn to refuse by name.
+    CHECK_EQ(gta6::game::NormalizeHeadingToRadians(6.3f), 6.3f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(6.31f) > 0.1100f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(6.31f) < 0.1103f);
+    CHECK(std::isnan(gta6::game::NormalizeHeadingToRadians(std::nanf(""))));
 }
 
 TEST(RoadSpawn_CarriesTheNodeHeadingIntoTheSpawnCall) {
@@ -1865,6 +1871,19 @@ TEST(Adapter_TargetLookupsDoNotLeakHandleSlots) {
     const std::string player_body = src.substr(player, occupying - player);
     CHECK(player_body.find("Track(") != std::string::npos);
     CHECK(player_body.find("ToId(") == std::string::npos);
+
+    // The spawned car belongs to the garage and must be allocated with ToId.
+    // Switching this line to Track makes it target-owned; the next car the
+    // player enters then releases it, and the reconciliation tick books the
+    // delivered car Destroyed.
+    const std::size_t spawn = src.find("bool SpawnPersonalVehicle(");
+    const std::size_t info = src.find("bool TryGetCurrentPlayerVehicleInfo(", spawn);
+    CHECK(spawn != std::string::npos);
+    CHECK(info != std::string::npos);
+    if (spawn == std::string::npos || info == std::string::npos) return;
+    const std::string spawn_body = src.substr(spawn, info - spawn);
+    CHECK(spawn_body.find("ToId(vehicle)") != std::string::npos);
+    CHECK(spawn_body.find("Track(vehicle)") == std::string::npos);
 }
 
 TEST(Wiring_TheExportedShellCallsBuildThenInit) {
@@ -1880,12 +1899,29 @@ TEST(Wiring_TheExportedShellCallsBuildThenInit) {
     if (init == std::string::npos || shutdown == std::string::npos) return;
 
     const std::string init_body = src.substr(init, shutdown - init);
-    CHECK(init_body.find("InstallViceHookServices()") != std::string::npos);
-    CHECK(init_body.find("g_wiring.Build(api, services)") != std::string::npos);
-    CHECK(init_body.find("SetModelCatalog(built.catalog)") != std::string::npos);
-    CHECK(init_body.find("Get().Init(api, built)") != std::string::npos);
+    // Presence is not enough: Build must see the real services, and Init must
+    // see what Build returned. Swap two lines and the addon still compiles.
+    const std::size_t services_at = init_body.find("InstallViceHookServices()");
+    const std::size_t build_at = init_body.find("g_wiring.Build(api, services)");
+    const std::size_t catalog_at = init_body.find("SetModelCatalog(built.catalog)");
+    const std::size_t init_at = init_body.find("Get().Init(api, built)");
+    CHECK(services_at != std::string::npos);
+    CHECK(build_at != std::string::npos);
+    CHECK(catalog_at != std::string::npos);
+    CHECK(init_at != std::string::npos);
+    if (services_at == std::string::npos || build_at == std::string::npos ||
+        catalog_at == std::string::npos || init_at == std::string::npos) {
+        return;
+    }
+    CHECK(services_at < build_at);
+    CHECK(build_at < catalog_at);
+    CHECK(catalog_at < init_at);
 
-    const std::string shutdown_body = src.substr(shutdown);
+    // Bounded to the shutdown function, not "anything later in the file".
+    const std::size_t close = src.find('}', shutdown);
+    CHECK(close != std::string::npos);
+    if (close == std::string::npos) return;
+    const std::string shutdown_body = src.substr(shutdown, close - shutdown);
     CHECK(shutdown_body.find("Get().Shutdown()") != std::string::npos);
 }
 
@@ -2688,6 +2724,18 @@ TEST(Garage_SplitVehicleFieldsStaysInsideItsRows) {
     CHECK(std::strcmp(g.parts[0], "garage.port_gellhorn") == 0);
     CHECK(std::strcmp(g.parts[2], "sultan") == 0);
     CHECK(std::strcmp(g.parts[5], "0") == 0);
+
+    // And Parse really routes a VEH line through it: a 100-character last field
+    // must be refused by the reader, not accepted as a short one.
+    std::string text = "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n";
+    text += "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|";
+    text.append(100, 'x');
+    text += "\nRECORD_COUNT=1\nEND_OF_FILE\n";
+    Rig rig;
+    rig.world.persistence.files["garage.dat"] = text;
+    const std::string before = rig.world.persistence.files["garage.dat"];
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Blocked);
+    CHECK_STR(rig.world.persistence.files["garage.dat"], before);
 }
 
 TEST(Garage_ParserRefusesASlotNumberThatCouldOverflow) {
