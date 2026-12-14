@@ -83,7 +83,7 @@ checkpoint.
 ## Leonida first-launch candidate — 2026-12-15
 
 Baseline 2026-12-14: 106/106 tests (1655 checks), `main @ 4c37190`, branch
-`leonida/0-harness`. Candidate: branch `leonida/7-review-fixes`,
+`leonida/0-harness`. Candidate: branch `leonida/7-review-fixes` @ `35aa683`,
 **160/160 tests (2114 checks)**, `cmake\deploy.bat --self-test` PASS.
 
 Artefacts (staged, never installed into the game folder):
@@ -141,3 +141,10 @@ observed:6
 **Live run: NOT RUN.** Everything above is headless proof plus a staged tree.
 The in-game run and the release gate follow; nothing was merged, pushed, tagged
 or copied into `F:\GTA VI\...`.
+
+### Accepted debt, named
+
+`src/features/garage.cpp` is about 1,300 lines, over the 800-line house rule.
+Splitting persistence (Serialize/Parse/LoadState/intent) from operations is the
+right move and is deliberately not smuggled into the review-fix commit. Until
+then, the file's sections are labelled and the tests cover both halves.
