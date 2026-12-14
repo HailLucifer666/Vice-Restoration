@@ -77,3 +77,67 @@ Not verified: whether `spawnVehicle` succeeds in game. Kerosene documents the SD
 path failing on some 1.0.2.1 builds (TLS script-program lookup) and ships a
 replacement; every refusal logs its cause. The first live delivery is the Phase C
 checkpoint.
+
+---
+
+## Leonida first-launch candidate — 2026-12-15
+
+Baseline 2026-12-14: 106/106 tests (1655 checks), `main @ 4c37190`, branch
+`leonida/0-harness`. Candidate: branch `leonida/5-candidate` @ `65ffd7d`,
+**151/151 tests (2054 checks)**, `cmake\deploy.bat --self-test` PASS.
+
+Artefacts (staged, never installed into the game folder):
+
+| File | SHA-256 |
+| --- | --- |
+| `GTAVI-Restoration.asi` | `ab5d901f4c91a2c7792150b2588365f66317087d6034192b33da1d62070f02ec` |
+| `locations.csv` | `1b2875387e60bf25ba7392fdbbf0dd37ac619a8d898e1fb28383202f74fcb314` |
+| `catalogue.csv` | `528bb0ee30e7dd7969a74f28d46cbb64ff9e86980f7ae62db8d97cac58ae92fe` |
+
+`dumpbin -exports`: exactly `kerosene_addon_info`, `kerosene_addon_init`,
+`kerosene_addon_shutdown`. `-dependents`: `ViceHook.dll`, `KERNEL32.dll` only.
+
+### Expected trace, computed from the CSVs
+
+Wallet starts empty → *Add $100,000* once. Banner Parking Garage costs 30,000
+→ 70,000. Futo costs 9,000 → **61,000**. Garage has 6 slots; Banner radius 40 m.
+After a full restart the same 61,000, one owned property and one stored Futo
+must return, and a second call must deliver that car once with no charge.
+
+### Acceptance steps (full text in docs/DEPLOY.md)
+
+1. Fresh wallet; log shows `garage ledger fresh`, `3 locations`, `12 models`.
+2. Buy Banner then Futo; balance 61,000.
+3. Call on a street: one car, facing the road node, not the player.
+4. Store >40 m → refused; seated → refused; exit and store → stored.
+5. Morning 07:00 and Sunset 19:00 both log `clock set to HH:MM`.
+6. Quit fully, relaunch: `garage ledger loaded (ok); owned 1, stored 1`,
+   balance 61,000.
+
+### Observed lines (operator fills these; empty means unverified)
+
+```
+observed:1
+observed:2
+observed:3
+observed:4
+observed:5
+observed:6
+```
+
+### Triage table, written before the run
+
+| Symptom | First suspect | Check |
+| --- | --- | --- |
+| No page at all | addon never initialised | startup line absent → wiring, before any feature |
+| Page, no money | wallet load | `wallet loaded` in the log; `wallet.dat` present? |
+| Money returns, garage empty | ledger restore | `garage ledger` line; `.bak` present? |
+| Garage owned, car gone | records / slot bounds | `RECORD_COUNT` vs rows in `garage.dat` |
+| Call refused | road node or handle table | which refusal string; `handle table is full` means slots |
+| Car spawned facing the player | heading plumbing | the adapter still reads the player heading |
+
+### Status
+
+**Live run: NOT RUN.** Everything above is headless proof plus a staged tree.
+The in-game run and the release gate follow; nothing was merged, pushed, tagged
+or copied into `F:\GTA VI\...`.

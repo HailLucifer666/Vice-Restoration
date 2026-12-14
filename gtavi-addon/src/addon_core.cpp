@@ -54,9 +54,11 @@ int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services
             if (def != nullptr && def->owned) ++owned;
         }
         char line[KEROSENE_MAX_DESCRIPTION];
+        const char* detail =
+            garage.LastLoadDetail()[0] != '\0' ? garage.LastLoadDetail() : "ok";
         std::snprintf(line, sizeof line,
-                      "restoration: garage ledger %s; %s; owned %d, stored %d, rejected %d",
-                      features::LoadOutcomeName(load), garage.LastLoadDetail(), owned,
+                      "restoration: garage ledger %s (%s); owned %d, stored %d, rejected %d",
+                      features::LoadOutcomeName(load), detail, owned,
                       garage.StoredCount(features::Owner::Unknown, true), garage.QuarantinedCount());
         api_.Log(load == features::LoadOutcome::Blocked ? KEROSENE_LOG_ERROR : KEROSENE_LOG_INFO,
                  line);

@@ -113,3 +113,41 @@ install was purely additive, verified before copying: `bin` had no
 `Larp\logs\play.log` is Larp's, not the addon's. It is where to look for frame
 pacing, stalls and crashes of the emulator itself. Our lines go to
 `ViceHook.log`.
+
+## Two-launch acceptance (the release test)
+
+Run only from a candidate whose staging tree passed `cmake\deploy.bat
+--self-test`. The expected trace below is computed from `data/leonida/*.csv`,
+not copied from a previous run.
+
+1. **Fresh wallet.** F4 → Addons → Restoration. The log must show
+   `garage ledger fresh (ok)`, `property data ...: 3 locations`,
+   `catalogue ...: 12 models for sale`. Press *Add $100,000 To Wallet* once; the
+   balance row reads `$100000` (the row prints the number without separators).
+2. **Buy.** Banner Parking Garage ($30,000) leaves $70,000. Then Futo ($9,000)
+   leaves **$61,000**. Read the Futo price off the list, not off this page.
+3. **Call.** On a street, *Call Personal Vehicle*: one Futo, nose along the road
+   (the node's heading), not facing you. Call again → "already out", no second
+   car.
+4. **Store.** Park more than 40 m from Banner, exit, *Store* → refused. Park
+   inside; store while seated → refused; exit and store → stored.
+5. **Clock.** *Set Morning (07:00)* logs `clock set to 07:00`; *Set Sunset
+   (19:00)* logs `clock set to 19:00`. Six wired ports is not evidence of this;
+   the log line is.
+6. **Second launch.** Quit completely. Relaunch. The log must read
+   `garage ledger loaded (ok); owned 1, stored 1`. Wallet still **$61,000**.
+   Call again: one Futo, balance unchanged; store it.
+
+Record one line per step in `one-shot-work/PROGRESS.md`:
+
+```
+observed:1 <log excerpt>
+observed:2 balance after each purchase
+observed:3 the model and the direction it faced
+observed:4 the refusal text, then the successful store
+observed:5 the two clock lines
+observed:6 the second-launch ledger line and balance
+```
+
+A step with no `observed:` line leaves the candidate unverified; write that down
+with the candidate hash instead of a summary.
