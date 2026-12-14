@@ -71,8 +71,9 @@ Staging never deletes a file it did not create, so an existing `garage.dat` in
 the destination addon folder survives. The script writes `manifest.txt` with the
 three SHA-256s and re-hashes every staged file before reporting success. The
 self-test proves that: sentinel kept, repeat staging succeeds, a tampered
-payload is caught, a missing ASI is refused, a wrong install root is refused,
-and a failed install leaves nothing behind.
+payload is caught, a missing ASI is refused, a wrong install root (including a
+folder with only one of the two host files) is refused, and a failed install
+removes the files it created — the directories it made may remain.
 
 A live copy writes outside this project and requires the explicit consent flag:
 
@@ -103,7 +104,8 @@ Look for these lines in `Larp\mods\ViceHook.log` (next to `ViceHook.dll`):
 
 ```
 addon ...: loaded, 1 page(s)          <- Kerosene accepted the addon
-restoration: data folder ...; wallet loaded
+restoration: data folder ...; wallet fresh (no wallet.dat yet)   <- first launch
+restoration: data folder ...; wallet loaded                      <- later launches
 restoration: property data ...: 3 locations; garages enabled
 restoration: catalogue ...: 12 models for sale (...)
 restoration: garage ledger fresh (ok); owned 0, stored 0, rejected 0

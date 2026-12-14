@@ -4,10 +4,11 @@ rem Stage GTAVI-Restoration.asi and its two data files, and verify what landed.
 rem
 rem   cmake\deploy.bat                          stage into build\stage
 rem   cmake\deploy.bat --stage <dir>            stage elsewhere
-rem   cmake\deploy.bat --install <larp-root> --yes
-rem        copy into a Larp root. Writes outside this project, so it needs the
-rem        explicit --yes. CSVs go first, the ASI last; a failure restores the
-rem        prior payload and never deletes the addon folder.
+rem   cmake\deploy.bat --install <larp-mods> --yes
+rem        copy into Larp\mods, the folder that holds Kerosene.asi and
+rem        ViceHook.dll. Writes outside this project, so it needs the explicit
+rem        --yes. CSVs go first, the ASI last; a failure restores the prior
+rem        payload and never deletes the addon folder.
 rem   cmake\deploy.bat --self-test              disposable-tree checks
 rem
 rem The layout matches docs/DEPLOY.md: the ASI beside Kerosene.asi, the CSVs in
@@ -154,11 +155,17 @@ rem ---- install (opt-in) -----------------------------------------------------
 set "DEST=%~1"
 rem The destination is Larp\mods, the folder that holds Kerosene.asi and
 rem ViceHook.dll. Passing the Larp root used to land the ASI one level too high,
-rem where ViceHook never looks, and still print PASS.
-if not exist "%DEST%\Kerosene.asi" if not exist "%DEST%\ViceHook.dll" (
-    echo [FAIL] --install destination is not Larp\mods: no Kerosene.asi or ViceHook.dll in %DEST%
-    exit /b 1
-)
+rem where ViceHook never looks, and still print PASS. Both files are required:
+rem the one-file case (a folder with only one of them) is not the pinned layout.
+if not exist "%DEST%\Kerosene.asi" goto wrong_root
+if not exist "%DEST%\ViceHook.dll" goto wrong_root
+goto root_ok
+
+:wrong_root
+echo [FAIL] --install destination is not Larp\mods: needs both Kerosene.asi and ViceHook.dll in %DEST%
+exit /b 1
+
+:root_ok
 set "STAMP=%RANDOM%%RANDOM%"
 set "BAK=%DEST%\.restoration-backup\%STAMP%"
 
@@ -292,8 +299,9 @@ rem after both CSVs are in place. Rollback must remove the files it created and
 rem leave the blocking directory alone.
 set "DEST=%TESTROOT%\install-dest"
 mkdir "%DEST%\GTAVI-Restoration.asi" 2>nul
-rem A real Larp\mods always has one of these; the guard must not fire here.
+rem A real Larp\mods has both; the guard must not fire here.
 echo dummy>"%DEST%\Kerosene.asi"
+echo dummy>"%DEST%\ViceHook.dll"
 call :install "%DEST%"
 if not errorlevel 1 (
     echo [FAIL] selftest: install reported success with a blocked ASI path
@@ -318,6 +326,17 @@ if exist "%DEST%\Kerosene" (
     goto selftest_end
 )
 
+rem One of the two host files is not the pinned layout either: a folder with only
+rem Kerosene.asi is still not Larp\mods and must be refused.
+set "DEST=%TESTROOT%\half-root"
+mkdir "%DEST%" 2>nul
+echo dummy>"%DEST%\Kerosene.asi"
+call :install "%DEST%"
+if not errorlevel 1 (
+    echo [FAIL] selftest: install accepted a folder with only one host file
+    goto selftest_end
+)
+
 set "ASI=%TESTROOT%\does-not-exist.asi"
 call :stage "%TESTROOT%\missing"
 set "ASI=%ASI_SAVED%"
@@ -326,7 +345,7 @@ if not errorlevel 1 (
     goto selftest_end
 )
 
-echo [PASS] deploy self-test: sentinel kept, repeat ok, tamper caught, wrong root refused, missing input refused
+echo [PASS] deploy self-test: sentinel kept, repeat ok, tamper caught, wrong root and half root refused, missing input refused
 set "STAGE=%STAGE_SAVED%"
 exit /b 0
 
