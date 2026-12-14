@@ -1758,6 +1758,21 @@ TEST(RoadProbe_AcceptsOnlyTheTenToFortyMetreBand) {
     CHECK(!gta6::game::AcceptRoadSpawn(0.0f, 0.0f, bad_heading, 10.0f, 40.0f, &reason));
 }
 
+TEST(RoadSpawn_NormalizesDegreesButNotRadians) {
+    // spawnVehicle takes radians. A radian-shaped value must pass through
+    // untouched; a degree-shaped one is converted. The old branch converted the
+    // radian case, which sent ~0.05 rad for a 3.14 rad node.
+    CHECK_EQ(gta6::game::NormalizeHeadingToRadians(0.0f), 0.0f);
+    CHECK_EQ(gta6::game::NormalizeHeadingToRadians(3.14f), 3.14f);
+    CHECK_EQ(gta6::game::NormalizeHeadingToRadians(6.2f), 6.2f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(180.0f) > 3.1414f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(180.0f) < 3.1418f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(359.9f) > 6.2799f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(359.9f) < 6.2827f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(-90.0f) > -1.5713f);
+    CHECK(gta6::game::NormalizeHeadingToRadians(-90.0f) < -1.5703f);
+}
+
 TEST(RoadSpawn_CarriesTheNodeHeadingIntoTheSpawnCall) {
     Rig rig;
     rig.economy.cash = 1000000;
@@ -1818,6 +1833,60 @@ TEST(Adapter_SpawnUsesTheRoadHeadingNotThePlayers) {
     const std::string body = src.substr(start, end - start);
     CHECK(body.find("GET_ENTITY_HEADING") == std::string::npos);
     CHECK(body.find("spawn.heading") != std::string::npos);
+    // The unit conversion lives in one pinned helper; an inline `*= 0.0174533f`
+    // in the wrong branch is exactly the defect this guards.
+    CHECK(src.find("NormalizeHeadingToRadians(hdg[0])") != std::string::npos);
+}
+
+TEST(Adapter_TargetLookupsDoNotLeakHandleSlots) {
+    // The eight-slot table leaked one slot per distinct car the player entered,
+    // so car theft killed delivery after a few cars. The read paths must go
+    // through Track (find, or allocate one and release the previous owned one),
+    // never a bare ToId.
+    const std::string path =
+        std::string(GTAVI_SOURCE_DIR) + "\\src\\game\\vicehook_game.cpp";
+    const std::string src = ReadWholeFile(path);
+    CHECK(!src.empty());
+
+    const std::size_t target = src.find("int GetTargetVehicleHandle() override {");
+    const std::size_t locked = src.find("bool IsVehicleLocked(", target);
+    CHECK(target != std::string::npos);
+    CHECK(locked != std::string::npos);
+    if (target == std::string::npos || locked == std::string::npos) return;
+    const std::string target_body = src.substr(target, locked - target);
+    CHECK(target_body.find("Track(") != std::string::npos);
+    CHECK(target_body.find("ToId(") == std::string::npos);
+
+    const std::size_t player = src.find("int PlayerVehicle() override {");
+    const std::size_t occupying = src.find("bool IsPlayerOccupyingVehicle(", player);
+    CHECK(player != std::string::npos);
+    CHECK(occupying != std::string::npos);
+    if (player == std::string::npos || occupying == std::string::npos) return;
+    const std::string player_body = src.substr(player, occupying - player);
+    CHECK(player_body.find("Track(") != std::string::npos);
+    CHECK(player_body.find("ToId(") == std::string::npos);
+}
+
+TEST(Wiring_TheExportedShellCallsBuildThenInit) {
+    // CMakeLists claims a test reads src/addon.cpp; before this one, no test did,
+    // so the call that makes the addon live could be deleted with a green suite.
+    const std::string path = std::string(GTAVI_SOURCE_DIR) + "\\src\\addon.cpp";
+    const std::string src = ReadWholeFile(path);
+    CHECK(!src.empty());
+    const std::size_t init = src.find("kerosene_addon_init(");
+    const std::size_t shutdown = src.find("kerosene_addon_shutdown(", init);
+    CHECK(init != std::string::npos);
+    CHECK(shutdown != std::string::npos);
+    if (init == std::string::npos || shutdown == std::string::npos) return;
+
+    const std::string init_body = src.substr(init, shutdown - init);
+    CHECK(init_body.find("InstallViceHookServices()") != std::string::npos);
+    CHECK(init_body.find("g_wiring.Build(api, services)") != std::string::npos);
+    CHECK(init_body.find("SetModelCatalog(built.catalog)") != std::string::npos);
+    CHECK(init_body.find("Get().Init(api, built)") != std::string::npos);
+
+    const std::string shutdown_body = src.substr(shutdown);
+    CHECK(shutdown_body.find("Get().Shutdown()") != std::string::npos);
 }
 
 TEST(Clock_ToClockMinutesWrapsAndFloors) {
@@ -1917,6 +1986,41 @@ TEST(HandleTable_ReportsFullInsteadOfReusingALiveSlot) {
     table.Release(ids[3]);
     CHECK_EQ(table.Used(), 7);
     CHECK(table.ToId(Entity{99}) > 0);
+}
+
+TEST(HandleTable_FindNeverConsumesASlot) {
+    // Ordinary car theft calls the target lookup for every distinct car. Before
+    // Find existed, each lookup allocated a slot and none were released, so the
+    // eighth car stole the last handle and delivery began refusing. Read-only
+    // lookups must not allocate.
+    struct Entity {
+        std::uintptr_t value = 0;
+        bool valid() const { return value != 0; }
+        bool operator==(const Entity& other) const { return value == other.value; }
+    };
+
+    gta6::game::HandleTable<Entity, 2> table;
+    CHECK_EQ(table.Find(Entity{1}), 0);
+    CHECK_EQ(table.Used(), 0);
+    const int first = table.Allocate(Entity{1});
+    CHECK(first > 0);
+    CHECK_EQ(table.Find(Entity{1}), first);
+    CHECK_EQ(table.Used(), 1);
+
+    // Find on an absent entity stays absent, and a full table answers 0 without
+    // disturbing a live slot.
+    CHECK_EQ(table.Find(Entity{2}), 0);
+    CHECK_EQ(table.Used(), 1);
+    CHECK(table.Allocate(Entity{2}) > 0);
+    CHECK_EQ(table.Used(), 2);
+    CHECK_EQ(table.Allocate(Entity{3}), 0);
+    CHECK_EQ(table.Find(Entity{3}), 0);
+
+    // Releasing the first slot frees exactly one, and the next allocation uses it.
+    table.Release(first);
+    const int third = table.Allocate(Entity{3});
+    CHECK(third > 0);
+    CHECK(table.Find(Entity{3}) == third);
 }
 
 TEST(NativeGaps_CountsOnlyTheGapsThatExist) {
@@ -2557,6 +2661,35 @@ TEST(Garage_ParserRefusesASeventhVehicleField) {
     CHECK_STR(rig.world.persistence.files["garage.dat"], before);
 }
 
+TEST(Garage_SplitVehicleFieldsStaysInsideItsRows) {
+    // A VEH field longer than its row used to be written past parts[5] and only
+    // refused when its delimiter finally arrived. Canaries on both sides make
+    // that write visible without relying on a crash.
+    struct Guarded {
+        unsigned char pre[16];
+        char parts[6][64];
+        unsigned char post[16];
+    };
+    static Guarded g;
+    std::memset(&g, 0xCC, sizeof g);
+
+    std::string line = "garage.port_gellhorn|0|sultan|Stored|Shared|";
+    line.append(100, 'x');  // the sixth field, 100 characters
+    CHECK(!gta6::features::GarageLedger::SplitVehicleFields(line.data(), line.size(), g.parts));
+    for (int i = 0; i < 16; ++i) {
+        CHECK(g.pre[i] == 0xCC);
+        CHECK(g.post[i] == 0xCC);
+    }
+
+    // The same shape, well formed, still splits into the six documented fields.
+    const char* ok = "garage.port_gellhorn|0|sultan|Stored|Shared|0";
+    std::memset(g.parts, 0, sizeof g.parts);
+    CHECK(gta6::features::GarageLedger::SplitVehicleFields(ok, std::strlen(ok), g.parts));
+    CHECK(std::strcmp(g.parts[0], "garage.port_gellhorn") == 0);
+    CHECK(std::strcmp(g.parts[2], "sultan") == 0);
+    CHECK(std::strcmp(g.parts[5], "0") == 0);
+}
+
 TEST(Garage_ParserRefusesASlotNumberThatCouldOverflow) {
     // The outcome-level check (a huge or wrapped slot) is also caught by the
     // range check, so the overflow guard itself is pinned on the parser.
@@ -2902,6 +3035,31 @@ TEST(Catalog_ParseModelIdAcceptsNamesAndKeys) {
     CHECK(!gta6::data::ParseModelId("", &key));
     CHECK(!gta6::data::ParseModelId("0x", &key));
     CHECK(!gta6::data::ParseModelId("0xGG", &key));
+}
+
+TEST(Catalog_ExpectedKeyHonoursTheTablesExplicitKey) {
+    // A row with a third-column key is a real variant whose key is not
+    // MurmurHash3(name). Spawning uses the table's key; the post-spawn check
+    // must resolve the same way or it deletes the car it just delivered.
+    gta6::data::ModelCatalog catalog;
+    int skipped = 0;
+    CHECK_EQ(catalog.LoadText("Sports|vulture|0x0123456789ABCDEF\n", &skipped), 1);
+
+    std::uint64_t want = 0;
+    CHECK(gta6::data::ResolveExpectedKey(&catalog, "vulture", &want));
+    CHECK_EQ(want, 0x0123456789ABCDEFULL);
+
+    // Without a table the name hashes: still the right answer for a hash-only
+    // table, and the one the old check always used.
+    std::uint64_t hashed = 0;
+    CHECK(gta6::data::ResolveExpectedKey(nullptr, "vulture", &hashed));
+    CHECK_EQ(hashed, gta6::data::ModelKey("vulture"));
+    CHECK(hashed != want);
+
+    // A stored key token resolves to itself, with or without the table.
+    std::uint64_t by_key = 0;
+    CHECK(gta6::data::ResolveExpectedKey(&catalog, "0x0123456789ABCDEF", &by_key));
+    CHECK_EQ(by_key, 0x0123456789ABCDEFULL);
 }
 
 TEST(Wiring_LoadsTheKeroseneModelTable) {

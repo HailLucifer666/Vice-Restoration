@@ -165,6 +165,13 @@ public:
     // the only production caller.
     static bool ParseSlotText(const char* text, int* out);
 
+    // Six '|'-separated VEH fields as Serialize writes them, each bounded at 62
+    // characters. Fails instead of writing past a row; the write guard runs per
+    // character, not only at the delimiter, because a long field used to reach
+    // `parts[5][64]` before its delimiter was seen. Public so the bound can be
+    // tested with guards around the buffer; the parser is the only caller.
+    static bool SplitVehicleFields(const char* line, std::size_t len, char (*parts)[64]);
+
     // ---- state -------------------------------------------------------------
     int RecordCount() const { return record_count_; }
     const Record* RecordAt(int index) const;

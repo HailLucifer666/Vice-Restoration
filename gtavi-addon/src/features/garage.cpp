@@ -273,6 +273,30 @@ void GarageLedger::ClearRecords() {
     active_out_model_[0] = '\0';
 }
 
+bool GarageLedger::SplitVehicleFields(const char* line, std::size_t len, char (*parts)[64]) {
+    if (line == nullptr || parts == nullptr) return false;
+    int part = 0;
+    std::size_t field = 0;
+    for (std::size_t cursor = 0; cursor <= len; ++cursor) {
+        // Bound the field index before reading or writing anything: characters
+        // of a seventh field arrive before its delimiter.
+        if (part >= 6) return false;
+        const char c = (cursor < len) ? line[cursor] : '|';
+        if (c == '|') {
+            if (field >= sizeof parts[0] - 1) return false;
+            parts[part][field] = '\0';
+            ++part;
+            field = 0;
+        } else {
+            // The store is bounded per character. Checking only at the
+            // delimiter let a 63+ character field write past its row.
+            if (field >= sizeof parts[0] - 1) return false;
+            parts[part][field++] = c;
+        }
+    }
+    return part == 6;
+}
+
 bool GarageLedger::ParseSlotText(const char* text, int* out) {
     if (text == nullptr || out == nullptr) return false;
     if (*text == '\0') return false;  // an empty field is not a slot
@@ -983,24 +1007,7 @@ bool GarageLedger::Parse(const char* text, std::size_t bytes, char (*rejected)[9
             if (record_n >= kMaxRecords) return false;
             // garage|slot|model|state|owner|bike
             char parts[6][64];
-            int part = 0;
-            std::size_t cursor = 4;
-            std::size_t field = 0;
-            for (; cursor <= len; ++cursor) {
-                // Bound the field index before reading or writing anything:
-                // characters of a seventh field arrive before its delimiter.
-                if (part >= 6) return false;
-                const char c = (cursor < len) ? line[cursor] : '|';
-                if (c == '|') {
-                    if (field >= sizeof parts[0] - 1) return false;
-                    parts[part][field] = '\0';
-                    ++part;
-                    field = 0;
-                } else {
-                    parts[part][field++] = c;
-                }
-            }
-            if (part != 6) return false;
+            if (!SplitVehicleFields(line + 4, len - 4, parts)) return false;
 
             Record r;
             Copy(r.garage_id, sizeof r.garage_id, parts[0]);
