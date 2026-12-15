@@ -232,3 +232,38 @@ spawned-car allocator) were each re-run alone and caught, so the guard set is
 **Live run: STILL NOT RUN.** Install with the command in `docs/DEPLOY.md`
 (`--install "…\Larp\mods" --yes`, game closed), then the six steps. The
 `observed:` lines above stay empty until it runs.
+
+---
+
+## Red-team hardening pass — 2026-12-15
+
+Branch `leonida/9-redteam-fixes` from `leonida/8-gate-fixes` @ `937caf4`.
+All 13 audit findings were addressed in one commit per slice:
+
+| Slice | Commit | Scope |
+| --- | --- | --- |
+| 1 | `94fd91e` | Blackjack card bound, dealer natural rule, delivery worker→UI split with generation/token guard, mutexed handle table |
+| 2 | `7445c7b` | Wallet SPENT/EARNED ceilings, result-returning Credit, blackjack/stock rollback on credit failure, terminal REFUNDED intent + blocked claim refund |
+| 3 | `9fdbd2e` | Catalog reload clear, teardown unsubscribes events and resets handles, stale-handle release seam, delete-after-store, save-current validation/dedupe, wired SET_MAX_WANTED_LEVEL |
+| 4 | `2b381b1` | Pinned 1.0.2.1 build gate, nativeExists/null-result guard, heap init buffers, strict catalog/file/token bounds, deploy backup/rollback/quote hardening |
+| 5 | this commit | Probe repairs (stale targets, safe VEH canary, duplicate-guard removal), truthful records, release build and hashes |
+
+Evidence on the final tree:
+
+- `cmake\test.bat`: **198/198 tests passed (2472 checks)**.
+- `sh cmake/mutation-probe.sh`: **probes caught: 89, missed: 0**, final suite green.
+- `cmake\deploy.bat --self-test`: **PASS** (backup failure, apostrophe path, rollback verification and all prior cases).
+- Release ASI: `build\dist\GTAVI-Restoration.asi`, 358,400 bytes, SHA-256
+  `3c18c708ddc39a3b4a6a1440b58c409c8b347eeba2f6a8e349c60d67d1027455`;
+  staged copy identical; `dumpbin -exports` = exactly
+  `kerosene_addon_info/init/shutdown`; `-dependents` = `ViceHook.dll` +
+  `KERNEL32.dll`.
+- CSVs unchanged: `locations.csv` `788bdde2…84dd0de67`, `catalogue.csv`
+  `77caaf11…e65e30de6`.
+
+**Live two-launch acceptance: NOT RUN.** Nothing has been installed into
+`F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods` or `F:\GTA VI\VODKA-073\mods`
+from this branch. The `observed:1`–`observed:6` lines above stay empty until
+the operator installs and runs the game. No merge, tag, or push has been done;
+each needs the operator's explicit click.
+

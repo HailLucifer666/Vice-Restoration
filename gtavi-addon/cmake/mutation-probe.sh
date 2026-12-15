@@ -172,7 +172,11 @@ probe "insurance fee loses its 500 floor"       src/features/garage.cpp       " 
 
 probe "blackjack pays a natural at even money"       src/features/blackjack.cpp       "        const int winnings = stake_ + (stake_ * 3) / 2;"       "        const int winnings = stake_ + stake_;"       "Blackjack_BlackjackPaysThreeToTwo"
 
-probe "blackjack does not return a pushed stake"       src/features/blackjack.cpp       '    if (economy != nullptr) economy->Credit(stake_, "BlackjackPush");'       '    ;'       "Blackjack_PushReturnsTheStake"
+probe "blackjack does not return a pushed stake" \
+      src/features/blackjack.cpp \
+      '        if (!credit_or_hold(stake_, "BlackjackPush")) {' \
+      '        if (false) {' \
+      "Blackjack_PushReturnsTheStake"
 
 probe "stocks allow selling shares you do not hold"       src/features/stocks.cpp       "    if (tickers_[i].holdings < quantity) {"       "    if (false) {"       "Stocks_CannotSellMoreThanHeld"
 
@@ -303,8 +307,8 @@ probe "a key is no longer mapped back to the model name" \
 
 probe "the bike flag keeps the engine's guess" \
       src/features/garage.cpp \
-      "            is_bike = std::strstr(entry->category, \"Motorcycle\") != nullptr;" \
-      "            is_bike = false;" \
+      "        is_bike = std::strstr(entry->category, \"Motorcycle\") != nullptr;" \
+      "        is_bike = false;" \
       "Garage_SaveTakesTheBikeFlagFromTheTableNotTheEngine"
 
 probe "the catalogue is never installed" \
@@ -346,8 +350,8 @@ probe "an unknown garage id fails the whole load" \
 
 probe "the node heading is discarded" \
       src/features/garage.cpp \
-      "    if (!v->SpawnPersonalVehicle(chosen->model_id, spawn, &handle) || handle <= 0) {" \
-      "    spawn.heading = 0.0f; if (!v->SpawnPersonalVehicle(chosen->model_id, spawn, &handle) || handle <= 0) {" \
+      "    if (!v->SpawnPersonalVehicle(plan.model_id, plan.spawn, &handle) || handle <= 0) {" \
+      "    plan.spawn.heading = 0.0f; if (!v->SpawnPersonalVehicle(plan.model_id, plan.spawn, &handle) || handle <= 0) {" \
       "RoadSpawn_CarriesTheNodeHeadingIntoTheSpawnCall"
 
 probe "the road probe has no maximum distance" \

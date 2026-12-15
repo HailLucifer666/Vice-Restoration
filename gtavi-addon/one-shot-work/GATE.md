@@ -1,50 +1,61 @@
-# GATE — release readiness
+# GATE — release readiness (red-team hardening pass)
 
-Result: **PASS** (all verifiable items met; the live in-game run remains the
-operator's, as the plan states).
+Date: 2026-12-15
+Branch: `leonida/9-redteam-fixes`, based on `leonida/8-gate-fixes` at `937caf4`.
+Previous gate record archived at `one-shot-work/archive/GATE-2026-12-12.md`.
+
+**Verdict: PASS WITH NOTES — every headless/code gate is green; the live
+two-launch acceptance has not been run.**
 
 | # | Item | Result | Evidence |
 |---|---|---|---|
-| G1 | Deliverable files exist | PASS | `src/wiring.{h,cpp}`, updated `src/addon.cpp`, `cmake/mutation-probe.sh`, tests; `build/dist/GTAVI-Restoration.asi` = 215,552 bytes |
-| G2 | Release build succeeds | PASS | `cmake\build.bat` |
-| G3 | Test suite green | PASS | `92/92 tests passed (1573 checks)` |
-| G4 | Executable check drives the real path | PASS | tests call `Wiring::Build` and the real `FilePersistence` on disk, not a copy |
-| G5 | Mutation probes | PASS | `probes caught: 28, missed: 0` |
-| G6 | Exports | PASS | exactly `kerosene_addon_info/init/shutdown` |
-| G7 | Dependents | PASS | exactly `ViceHook.dll`, `KERNEL32.dll` |
-| G8 | Deployed file matches build | PASS | SHA-256 `39a97fe7...adaa9f1` both sides |
-| G9 | Live in-game run | N/A | requires launching Larp; left to the operator per the plan |
+| G1 | Deliverable files exist | PASS | `src/kerosene/delivery.{h,cpp}`, `src/addon_core.cpp`, `src/features/garage.cpp`, `src/features/wallet.cpp`, `src/features/blackjack.cpp`, `src/features/stocks.cpp`, `src/data/*`, `src/game/*`, `cmake/deploy.bat`, tests; ASI = 358,400 bytes |
+| G2 | Release build succeeds | PASS | `cmake\build.bat` → `build\dist\GTAVI-Restoration.asi` |
+| G3 | Headless test suite | PASS | `cmake\test.bat` → **198/198 tests passed (2472 checks)** |
+| G4 | Mutation probes | PASS | `sh cmake/mutation-probe.sh` → **probes caught: 89, missed: 0**, final suite green |
+| G5 | Deploy self-test | PASS | `cmake\deploy.bat --self-test` exit 0: sentinel kept, repeat ok, tamper caught, wrong root, half root, backup failure, apostrophe path, rollback verification, missing input refused |
+| G6 | Exports | PASS | `dumpbin -exports`: exactly `kerosene_addon_info`, `kerosene_addon_init`, `kerosene_addon_shutdown` |
+| G7 | Dependents | PASS | `dumpbin -dependents`: exactly `ViceHook.dll`, `KERNEL32.dll` |
+| G8 | Staged artefact matches build | PASS | `cmake\deploy.bat` staged manifest and files match `build\dist` byte for byte (`cmp` identical) |
+| G9 | Live two-launch acceptance | **NOT RUN** | Requires operator install + game launch; `observed:1`–`observed:6` in `PROGRESS.md` remain empty |
+| G10 | Merge / tag / push | **NOT DONE** | Operator click required |
 
-## SPEC acceptance criteria
+## Artefacts
 
-| # | Criterion | Result |
+| File | SHA-256 |
+| --- | --- |
+| `build\dist\GTAVI-Restoration.asi` | `3c18c708ddc39a3b4a6a1440b58c409c8b347eeba2f6a8e349c60d67d1027455` |
+| `locations.csv` | `788bdde254d94f8a8d92898b65f523f66ec0fdf332b01336037d8dd84dd0de67` |
+| `catalogue.csv` | `77caaf11a3abb49e3ca9998a03c7b463b272617ee38e622f11480cbe65e30de6` |
+
+The ASI hash is per-link (the PE carries a timestamp), not a reproducible
+build identity. Exports and dependents were read from this built file.
+
+## Red-team findings disposed
+
+| # | Finding | Disposition |
 |---|---|---|
-| 1 | `Wiring::Build(api, base)` in restoration_core | PASS |
-| 2 | Build asks GetDataDir, loads wallet, installs both | PASS |
-| 3 | Refusal leaves both null/false and logs | PASS |
-| 4 | addon.cpp does no assembly | PASS |
-| 5 | Both stubs deleted; game layer returns nullptr | PASS |
-| 6 | Pointer ⟺ capability invariant, both branches | PASS |
-| 7 | Wallet rolls back failed spend/credit | PASS |
-| 8 | Unpersistable wallet never installed | PASS |
-| 9 | SetSaved on all four toggles | PASS |
-| 10 | Both replay orders end enabled | PASS |
-| 11 | N/A badges on unsupported rows | PASS |
-| 12 | False-positive badge test | PASS |
-| 13 | Insufficient funds only when short | PASS |
-| 14 | Six sites split to PersistenceFailed | PASS |
-| 15 | Tests cover sufficient-but-failing wallet | PASS |
-| 16 | Read falls back to `.bak` | PASS |
-| 17 | Real-disk recovery test with `.bak` assertion | PASS |
-| 18 | Buy Vehicle stays enabled, says delivery unavailable | PASS |
-| 19 | ≥81 tests green | PASS (92) |
-| 20 | Six probes red then restored | PASS |
-| 21 | Three exports, two dependents | PASS |
-| 22 | Deployed SHA-256 matches | PASS |
+| 1 | Blackjack OOB write | Fixed: `Hand::AddCard` bounds 12 cards; `DrawInto` used everywhere; canary/bound test + probe; dealer natural ordering tested |
+| 2 | Worker/UI delivery race and teardown | Fixed: UI prepare/reserve → worker wait/spawn → UI tick commit with generation + token guard; queued-job fake and race/re-init/teardown/shutdown tests |
+| 3 | Wallet lifetime counters exceed parser ceiling | Fixed: SPENT/EARNED saturate at `kMaxBalance`; `Save` validates all fields; past-ceiling tests |
+| 4 | Silent Credit failures lose payouts/shares | Fixed: `CreditResult`; blackjack holds unsettled win for retry; stock sale keeps shares; messages surface failure; tests |
+| 5 | Refund cleanup can mint money repeatedly | Fixed: terminal `STATE=REFUNDED` intent, blocked flag when neither terminal write nor delete succeeds, claim-refund block; `fail_remove`/`fail_refund` tests |
+| 6 | Re-init/hot reload breaks delivery | Fixed: catalog clears on reload/missing file; teardown unsubscribes through old API, resets handle table, Init swaps API after teardown; same-fake re-init tests |
+| 7 | Dead/recycled handle store/reconciliation | Fixed: alive-model checks before position/commit; release-slot-only seam; delete after committed store; save-current validation; tests |
+| 8 | Live acceptance and records unproven | Records updated with real counts/hashes; live acceptance remains **NOT RUN** pending operator |
+| 9 | Build/native safety, stack buffers, parser bounds | Fixed: pinned 1.0.2.1 build gate and no-services refusal; `nativeExists`/null-result guard; heap buffers for all three loaders; strict file/line/category bounds; 47-byte token cap; tests/probes |
+| 10 | Dealer natural rule + `SetMaxWantedLevel` no-op | Fixed: `ResolveOutcome` resolves naturals before totals; adapter calls `PLAYER::SET_MAX_WANTED_LEVEL`; tests |
+| 11 | Save Current accepts unknown/duplicate models | Fixed: requires `ModelKnown`; rejects duplicate models; menu copy no longer says Clone; tests |
+| 12 | Tests give false confidence and docs disagree | Fixed: queued-job fake, active-subscription/handle counters, real integration/re-init tests; README/contract/PROGRESS/GATE now agree at 198/2472/89 |
+| 13 | Deploy rollback can lose old payload; quoting | Fixed: back up before touching destination, fail closed on backup errors, environment-passed PowerShell paths, per-file rollback hash verification; self-tests for blocked backup, apostrophe path, rollback |
 
-## Known limitations
-- Model-key table (`vehicles.txt`) still blocks actual delivery.
-- Arsenal natives still missing; rows remain N/A.
-- Corrupt wallet + corrupt backup has no reset path (explicitly out of scope).
-- Nothing has been exercised in game yet; the first live run should show
-  `ports 6/8` and log the data folder plus wallet load result.
+## Not covered / remaining
+
+- Live game behaviour: `WaitForModel`/`spawnVehicle`, road-node heading, handle
+  recycling across deaths, Kerosene worker stack and job cancellation remain
+  live facts. The two-launch acceptance is the instrument.
+- The install into `F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods` and
+  `F:\GTA VI\VODKA-073\mods` is not performed by this gate; `F:\GTA VI\...` has
+  not been modified.
+- No merge to `main`, tag, or push has been done; that needs the operator's
+  explicit click.

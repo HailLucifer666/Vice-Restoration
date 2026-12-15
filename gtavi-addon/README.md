@@ -6,9 +6,9 @@ car theft, wanted/heat, pocket arsenal, garages, personal vehicle, insurance, th
 car shop, properties, taxi, dispatch, stocks — rebuilt against the GTA VI native
 API, not ported line by line.
 
-The GTA V behavioural suite (170 tests, `../tests/ClassicGTA.Tests`) is the
-contract: every C++ behaviour is expected to mirror a C# test. See
-[`docs/GTAVI_PORT_CONTRACT.md`](docs/GTAVI_PORT_CONTRACT.md).
+The GTA V behavioural suite (136 registered tests at this commit,
+`../tests/ClassicGTA.Tests`) is the contract: every C++ behaviour is expected
+to mirror a C# test. See [`docs/GTAVI_PORT_CONTRACT.md`](docs/GTAVI_PORT_CONTRACT.md).
 
 ## Status
 
@@ -19,8 +19,8 @@ reason rather than half-working, and both are recorded in the contract.
 | What | State |
 |---|---|
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 171 tests, 2269 checks |
-| Mutation probes proving the suite can fail | 61 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
+| Headless test suite | 198 tests, 2472 checks |
+| Mutation probes proving the suite can fail | 89 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
 | Kerosene page | Vice Restoration — 41 rows across 9 sections, 2 lists |
 | Menu theme | Vice Neon pack in [`branding/`](branding/README.md): own banner, logo, background and palette; host marks turned off |
 | Car Theft | wired to real natives |

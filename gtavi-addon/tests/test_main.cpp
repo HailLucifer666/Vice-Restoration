@@ -2946,7 +2946,7 @@ TEST(Garage_SplitVehicleFieldsStaysInsideItsRows) {
     std::memset(&g, 0xCC, sizeof g);
 
     std::string line = "garage.port_gellhorn|0|sultan|Stored|Shared|";
-    line.append(100, 'x');  // the sixth field, 100 characters
+    line.append(65, 'x');  // one past the 64-byte sixth field row
     CHECK(!gta6::features::GarageLedger::SplitVehicleFields(line.data(), line.size(), g.parts));
     for (int i = 0; i < 16; ++i) {
         CHECK(g.pre[i] == 0xCC);
@@ -2961,11 +2961,11 @@ TEST(Garage_SplitVehicleFieldsStaysInsideItsRows) {
     CHECK(std::strcmp(g.parts[2], "sultan") == 0);
     CHECK(std::strcmp(g.parts[5], "0") == 0);
 
-    // And Parse really routes a VEH line through it: a 100-character last field
-    // must be refused by the reader, not accepted as a short one.
+    // And Parse really routes a VEH line through it: a field one byte past the
+    // row must be refused by the reader, not accepted as a short one.
     std::string text = "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n";
     text += "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|";
-    text.append(100, 'x');
+    text.append(65, 'x');
     text += "\nRECORD_COUNT=1\nEND_OF_FILE\n";
     Rig rig;
     rig.world.persistence.files["garage.dat"] = text;

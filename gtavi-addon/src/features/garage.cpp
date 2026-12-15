@@ -790,16 +790,8 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
         return Fail(OpStatus::SpawnFailed, "The engine refused the spawn; see ViceHook.log.");
     }
 
-    // The engine can return a different model than the one requested (a fallback
-    // or a recycled handle). Accepting it would book the wrong car as "out" and
-    // leave the real one unreachable, so the delivery is cancelled instead.
-    if (!v->IsVehicleAliveWithModel(handle, plan.model_id)) {
-        v->DeleteEntity(handle);
-        CancelPersonalVehicleDelivery(plan);
-        return Fail(OpStatus::SpawnFailed,
-                    "The engine returned a different vehicle; delivery cancelled.");
-    }
-
+    // Commit rechecks alive/model before touching the ledger, so the
+    // synchronous path has one guard rather than two copies that could drift.
     const OpResult committed = CommitPersonalVehicleDelivery(plan, handle);
     if (!committed.ok()) v->DeleteEntity(handle);
     return committed;
