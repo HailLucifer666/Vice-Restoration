@@ -300,6 +300,16 @@ struct VehicleImpl final : ports::IVehicleService {
         // (<= 6.3) instead, which flattened every delivered car towards north.
         spawn.heading = NormalizeHeadingToRadians(hdg[0]);
 
+        // Calibration: one line per call with the raw and passed heading and the
+        // node's distance. A nose pointing the wrong way is then a number, not a
+        // guess about the unit or the node's convention.
+        char probe_line[192];
+        std::snprintf(probe_line, sizeof probe_line,
+                      "restoration: road probe raw %.3f -> %.3f, node %.1f m away, player %.3f",
+                      hdg[0], spawn.heading, std::hypot(spawn.x - p.x, spawn.y - p.y),
+                      ENTITY::GET_ENTITY_HEADING(ped));
+        LogOnce(probe_line);
+
         const char* reason = nullptr;
         if (!AcceptRoadSpawn(p.x, p.y, spawn, min_distance, max_distance, &reason)) {
             char line[192];
@@ -309,6 +319,17 @@ struct VehicleImpl final : ports::IVehicleService {
         }
         *out = spawn;
         return true;
+    }
+
+    // Calibration only: the heading the engine actually applied, next to the one
+    // requested. Defined outside SpawnPersonalVehicle because the source guard
+    // forbids reading a heading inside that function (that was the player-heading
+    // bug); a wrong unit or a road-direction offset is then a number in the log.
+    void LogDeliveredHeading(const Entity& v, float requested) {
+        char line[128];
+        std::snprintf(line, sizeof line, "restoration: delivered heading %.3f (requested %.3f)",
+                      ENTITY::GET_ENTITY_HEADING(v), requested);
+        LogOnce(line);
     }
 
     bool SpawnPersonalVehicle(const char* model_id, const ports::RoadSpawn& spawn,
@@ -368,6 +389,7 @@ struct VehicleImpl final : ports::IVehicleService {
                 "lookup; Kerosene documents the TLS-slot mismatch on 1.0.2.1)");
             return false;
         }
+        LogDeliveredHeading(vehicle, spawn.heading);
 
         const int handle = ToId(vehicle);
         if (handle <= 0) {
