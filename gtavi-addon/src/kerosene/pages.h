@@ -62,13 +62,13 @@ struct PageHandles {
     bool ok() const { return root != 0; }
 };
 
-// Builds "Restoration". Returns zeroed handles when the API is unusable.
+// Builds "Vice Restoration". Returns zeroed handles when the API is unusable.
 // `context` must outlive the page.
 PageHandles BuildRestorationPage(const Api& api, PageContext* context);
 
 // Row labels, in one place so tests and the page cannot drift apart.
 namespace labels {
-inline constexpr const char* kPageTitle = "Restoration";
+inline constexpr const char* kPageTitle = "Vice Restoration";
 
 inline constexpr const char* kSectionAbout = "About";
 inline constexpr const char* kStatus = "Status";

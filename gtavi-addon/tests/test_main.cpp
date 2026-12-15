@@ -305,7 +305,7 @@ TEST(Info_FillsRequiredFields) {
     KeroseneAddonInfoV1 info{};
     CHECK_EQ(instance.Info(&info), static_cast<int32_t>(KEROSENE_OK));
     CHECK_EQ(info.abi_major, static_cast<uint32_t>(KEROSENE_ADDON_ABI_MAJOR));
-    CHECK_STR(info.name, "Restoration");
+    CHECK_STR(info.name, "Vice Restoration");
     CHECK_STR(info.id, gta6::addon::Instance::kId);
 }
 
@@ -344,7 +344,7 @@ TEST(Init_RefusesNullOrWrongAbi) {
 TEST(Init_CreatesOnePageWithTheDocumentedRows) {
     Rig rig;
     CHECK_EQ(rig.kerosene.menus.size(), static_cast<size_t>(1));
-    if (!rig.kerosene.menus.empty()) CHECK_STR(rig.kerosene.menus[0].title, "Restoration");
+    if (!rig.kerosene.menus.empty()) CHECK_STR(rig.kerosene.menus[0].title, "Vice Restoration");
 
     const std::vector<std::string> expected = {
         "About", "Status",
