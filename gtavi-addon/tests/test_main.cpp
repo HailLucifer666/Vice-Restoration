@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -325,6 +326,72 @@ TEST(Info_IdIsValidAndStable) {
         CHECK(ok);
     }
     CHECK_STR(info.id, "com.classicgta.gtavi-restoration");
+}
+
+// ---- branding ---------------------------------------------------------------
+
+// The theme is read by Kerosene from a .ini next to its own themes, and every
+// image it names is resolved relative to that file. None of that is compiled
+// in, so a renamed file or a dropped key would only show up as a stock-looking
+// menu in game. This test is the contract: the pack is complete, it turns off
+// every remaining Kerosene mark, and every image it points at is a real PNG.
+TEST(Branding_ThemeReferencesExist) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(GTAVI_SOURCE_DIR) / "branding";
+    const fs::path ini = dir / "vice_neon.ini";
+    CHECK(fs::exists(ini));
+
+    std::ifstream in(ini);
+    CHECK(in.good());
+    std::vector<std::pair<std::string, std::string>> kv;
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos) continue;
+        if (line[first] == '#' || line[first] == ';') continue;
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        auto trim = [](std::string s) {
+            const auto b = s.find_first_not_of(" \t\r");
+            const auto e = s.find_last_not_of(" \t\r");
+            return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+        };
+        kv.emplace_back(trim(line.substr(0, eq)), trim(line.substr(eq + 1)));
+    }
+    const auto get = [&kv](const char* key) {
+        for (const auto& pair : kv) {
+            if (pair.first == key) return pair.second;
+        }
+        return std::string();
+    };
+
+    CHECK_STR(get("name").c_str(), "Vice Neon");
+    for (const char* key : {"base", "accent", "accent2",
+                            "banner_top", "banner_bottom", "panel", "text"}) {
+        CHECK(!get(key).empty());
+    }
+    // Every remaining Kerosene visual must be off, or the menu still reads as
+    // someone else's: its logo, site URL, version string and page-title art.
+    CHECK_STR(get("show_site").c_str(), "0");
+    CHECK_STR(get("show_version").c_str(), "0");
+    CHECK_STR(get("page_title_images").c_str(), "0");
+
+    unsigned char signature[8] = {};
+    const unsigned char png[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    for (const char* key : {"logo_image", "banner_image", "background_image",
+                            "selection_image", "description_image", "footer_image"}) {
+        const std::string value = get(key);
+        CHECK(!value.empty());
+        if (value.empty()) continue;
+        const fs::path image = dir / fs::path(value);
+        CHECK(fs::exists(image));
+        if (!fs::exists(image)) continue;
+        std::ifstream file(image, std::ios::binary);
+        file.read(reinterpret_cast<char*>(signature), sizeof signature);
+        CHECK(file.gcount() == static_cast<std::streamsize>(sizeof signature));
+        CHECK(std::memcmp(signature, png, sizeof png) == 0);
+        CHECK(fs::file_size(image) > 1000u);
+    }
 }
 
 // ---- start-up --------------------------------------------------------------

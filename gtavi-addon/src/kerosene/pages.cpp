@@ -400,7 +400,7 @@ void OnSelfTestRow(void* user) {
                   caps.persistence ? 1 : 0, caps.notify ? 1 : 0,
                   blocked != nullptr ? blocked : "ready");
 
-    c->api->Notify("Restoration: self-test OK");
+    c->api->Notify("Vice Restoration: self-test OK");
     c->api->Log(KEROSENE_LOG_INFO, text);
 }
 
