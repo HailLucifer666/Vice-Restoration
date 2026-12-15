@@ -1,5 +1,5 @@
-# Draws the complete Vice Neon theme pack: banner, logo monogram, menu
-# background, selection bar, description and footer strips.
+# Draws the complete Vice Neon theme pack: banner scene, wordmark lockup,
+# menu background, selection bar, description and footer strips.
 #
 # The PNGs are committed, so a normal install never needs this script. Run it
 # after a name or palette change, then commit both the script and its output.
@@ -78,7 +78,14 @@ function Draw-Palm($g, [double]$x, [double]$baseY, [double]$height, $color) {
 }
 
 # ---- banner ---------------------------------------------------------------
-$w = 2560; $h = 674
+# Kerosene stretches banner_image across the whole menu header: the menu is
+# ~0.25 of the window width and the header 0.088 of the window height, so on
+# a 16:9 screen the box is ~5.2:1. Draw the scene at that ratio so the sun
+# stays round and the grid is not squashed.
+# No text lives here: Kerosene centres logo_image on top of this scene, so
+# keeping the wordmark in the logo image is what stops the two marks landing
+# on each other.
+$w = 2560; $h = 492
 $banner, $bg = New-Canvas $w $h
 $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
 $sky = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
@@ -90,8 +97,8 @@ $bg.FillRectangle($sky, $rect)
 $sky.Dispose()
 
 $horizonY = [int]($h * 0.74)
-$sunX = [int]($w * 0.80)
-$sunR = [int]($h * 0.26)
+$sunX = [int]($w * 0.90)
+$sunR = [int]($h * 0.21)
 
 # Horizon glow behind the sun: one radial gradient, because stacked ellipses
 # leave visible rings across the sky.
@@ -118,7 +125,7 @@ $gridCyan = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(70, 4
 $gridPink = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(46, 255, 62, 165), 2)
 for ($i = -14; $i -le 14; $i++) {
     $pen = if (($i % 2) -eq 0) { $gridCyan } else { $gridPink }
-    $bg.DrawLine($pen, $sunX, $horizonY, $sunX + $i * 260, $h)
+    $bg.DrawLine($pen, $sunX, $horizonY, $sunX + $i * 190, $h)
 }
 for ($t = 0.06; $t -lt 1.0; $t += 0.09) {
     $y = $horizonY + [int](($h - $horizonY) * ($t * $t))
@@ -129,63 +136,76 @@ for ($t = 0.06; $t -lt 1.0; $t += 0.09) {
 }
 $gridCyan.Dispose(); $gridPink.Dispose()
 
-# Palms: silhouette only, away from the wordmark side.
+# Palms: silhouette only, pushed to the edges so the centred wordmark stays clean.
 $silhouette = [System.Drawing.Color]::FromArgb(255, 5, 3, 10)
-Draw-Palm $bg ($w * 0.68) $horizonY 250 $silhouette
-Draw-Palm $bg ($w * 0.95) $horizonY 190 $silhouette
+Draw-Palm $bg ($w * 0.06) $horizonY 225 $silhouette
+Draw-Palm $bg ($w * 0.955) $horizonY 150 $silhouette
 
-# Wordmark. The left ~22% is left clear for the host's logo slot
-# (logo_image), so the two marks never land on top of each other.
+Save-Canvas $banner $bg (Join-Path $OutDir 'banner.png')
+
+# ---- logo: the wordmark ---------------------------------------------------
+# Kerosene draws logo_image centred in the header at 70% of the header
+# height (capped at 80% of the menu width), preserving its aspect. So the
+# wordmark itself is the logo image, with the subtitle and hairline inside
+# the same canvas: nothing else draws over the title.
 $family = 'Segoe UI'
-$fontTitle = New-Object System.Drawing.Font($family, 92, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-$fontSub = New-Object System.Drawing.Font($family, 28, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+$titlePx = 140
+$subPx = 46
+$fontTitle = New-Object System.Drawing.Font($family, $titlePx, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+$fontSub = New-Object System.Drawing.Font($family, $subPx, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+
+# Measure with the same text settings the lockup is drawn in, so the canvas
+# hugs the wordmark instead of guessing a width.
+$probe, $pg = New-Canvas 10 10
+$titleSize = $pg.MeasureString($Title, $fontTitle, 10000)
+$subSize = $pg.MeasureString($Subtitle, $fontSub, 10000)
+$pg.Dispose(); $probe.Dispose()
+
+$padX = 80
+$logoW = [int][Math]::Ceiling([Math]::Max($titleSize.Width, $subSize.Width)) + $padX * 2
+$logoH = 300
+$logo, $lg = New-Canvas $logoW $logoH
 $fmt = New-Object System.Drawing.StringFormat
-$fmt.Alignment = 'Near'; $fmt.LineAlignment = 'Center'
+$fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
+$cx = $logoW / 2.0
+$titleCy = 118.0
+$subCy = 212.0
+
 $shadowPink = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(210, 255, 62, 165))
 $shadowCyan = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(190, 46, 230, 255))
 $whiteBrush = New-Object System.Drawing.SolidBrush($white)
 $dimBrush = New-Object System.Drawing.SolidBrush($dim)
 
-$x = 600.0; $y = 300.0
-$bg.DrawString($Title, $fontTitle, $shadowPink, $x - 5, $y + 4, $fmt)
-$bg.DrawString($Title, $fontTitle, $shadowCyan, $x + 5, $y - 4, $fmt)
-$bg.DrawString($Title, $fontTitle, $whiteBrush, $x, $y, $fmt)
-$bg.DrawString($Subtitle, $fontSub, $dimBrush, $x + 4, $y + 96, $fmt)
+$lg.DrawString($Title, $fontTitle, $shadowPink, ($cx - 5), ($titleCy + 4), $fmt)
+$lg.DrawString($Title, $fontTitle, $shadowCyan, ($cx + 5), ($titleCy - 4), $fmt)
+$lg.DrawString($Title, $fontTitle, $whiteBrush, $cx, $titleCy, $fmt)
+$lg.DrawString($Subtitle, $fontSub, $dimBrush, $cx, $subCy, $fmt)
 
-# Hairline from the wordmark, fading into the scene.
-$lineRect = New-Object System.Drawing.Rectangle([int]$x, [int]($y + 150), 760, 4)
-$line = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-    $lineRect,
+# Hairline under the subtitle, fading out at both ends.
+$hairW = [int]([Math]::Min(760, $logoW * 0.5))
+$hairX = [int](($logoW - $hairW) / 2)
+$hairY = 252
+$half = [int]($hairW / 2)
+$leftRect = New-Object System.Drawing.Rectangle($hairX, $hairY, $half, 3)
+$leftLine = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+    $leftRect,
+    [System.Drawing.Color]::FromArgb(0, 46, 230, 255),
+    [System.Drawing.Color]::FromArgb(200, 46, 230, 255),
+    0.0)
+$lg.FillRectangle($leftLine, $leftRect)
+$leftLine.Dispose()
+$rightRect = New-Object System.Drawing.Rectangle(($hairX + $half), $hairY, ($hairW - $half), 3)
+$rightLine = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+    $rightRect,
     [System.Drawing.Color]::FromArgb(200, 46, 230, 255),
     [System.Drawing.Color]::FromArgb(0, 46, 230, 255),
     0.0)
-$bg.FillRectangle($line, $lineRect)
-$line.Dispose()
+$lg.FillRectangle($rightLine, $rightRect)
+$rightLine.Dispose()
 
-Save-Canvas $banner $bg (Join-Path $OutDir 'banner.png')
-$fontTitle.Dispose(); $fontSub.Dispose(); $shadowPink.Dispose(); $shadowCyan.Dispose()
-$whiteBrush.Dispose(); $dimBrush.Dispose(); $fmt.Dispose()
-
-# ---- logo monogram --------------------------------------------------------
-$logo, $lg = New-Canvas 512 192
-$frame = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(200, 46, 230, 255), 5)
-$lg.DrawRectangle($frame, 6, 6, 500, 180)
-$frame.Dispose()
-$inner = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(120, 255, 62, 165), 2)
-$lg.DrawRectangle($inner, 18, 18, 476, 156)
-$inner.Dispose()
-$fontMonogram = New-Object System.Drawing.Font($family, 108, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-$monoFmt = New-Object System.Drawing.StringFormat
-$monoFmt.Alignment = 'Center'; $monoFmt.LineAlignment = 'Center'
-$logoPink = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(210, 255, 62, 165))
-$logoCyan = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(190, 46, 230, 255))
-$logoWhite = New-Object System.Drawing.SolidBrush($white)
-$lg.DrawString('VR', $fontMonogram, $logoPink, 250, 101, $monoFmt)
-$lg.DrawString('VR', $fontMonogram, $logoCyan, 262, 91, $monoFmt)
-$lg.DrawString('VR', $fontMonogram, $logoWhite, 256, 96, $monoFmt)
 Save-Canvas $logo $lg (Join-Path $OutDir 'logo.png')
-$fontMonogram.Dispose(); $monoFmt.Dispose()
-$logoPink.Dispose(); $logoCyan.Dispose(); $logoWhite.Dispose()
+$fontTitle.Dispose(); $fontSub.Dispose(); $fmt.Dispose()
+$shadowPink.Dispose(); $shadowCyan.Dispose(); $whiteBrush.Dispose(); $dimBrush.Dispose()
 
 # ---- menu background ------------------------------------------------------
 $bgw = 1920; $bgh = 1080

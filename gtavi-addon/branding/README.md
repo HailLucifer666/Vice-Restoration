@@ -8,8 +8,8 @@ menu does not read as stock Kerosene.
 | File | Purpose |
 | --- | --- |
 | `vice_neon.ini` | the theme: palette, sizes, and every image slot pointed at our art |
-| `vice_neon\banner.png` | 2560x674 header: Miami sunset grid, VICE RESTORATION wordmark |
-| `vice_neon\logo.png` | VR monogram, replaces the host's logo in the banner slot |
+| `vice_neon\banner.png` | 2560x492 header scene (about the 5.2:1 the menu header shows): Miami sunset grid, no text |
+| `vice_neon\logo.png` | VICE RESTORATION wordmark lockup, drawn centred in the header slot (70% of header height) |
 | `vice_neon\background.png` | darkened grid behind the menu rows (35% opacity) |
 | `vice_neon\selection.png` | pink-to-cyan selected-row highlight |
 | `vice_neon\description.png`, `vice_neon\footer.png` | dark strips behind the description and key hints |
@@ -18,8 +18,16 @@ menu does not read as stock Kerosene.
 
 The theme explicitly turns off every remaining host mark: `show_site = 0`,
 `show_version = 0`, `page_title_images = 0`, and `logo_image` points at our
-monogram. That is what removes the Kerosene logo, `kerosene.gg`, its version
-string and its stylised page-title art.
+wordmark lockup. That is what removes the Kerosene logo, `kerosene.gg`, its
+version string and its stylised page-title art.
+
+Header layout note: Kerosene stretches `banner_image` across the full menu
+width (menu 0.25 of window width by default, header 0.088 of window height:
+about 5.2:1 on 16:9) and then draws `logo_image` **centred** at 70% of the
+header height. All text must live in `logo_image`, never in `banner_image`, or
+the two marks print over each other — the original VR monogram sat on top of
+the banner's wordmark for exactly that reason. The banner scene is drawn at
+the header's real aspect so the sun stays round instead of showing as an oval.
 
 ## Install
 

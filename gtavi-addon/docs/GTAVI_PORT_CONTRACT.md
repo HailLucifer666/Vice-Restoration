@@ -417,7 +417,7 @@ This is a **user decision**, not an implementation detail.
 ### Addendum — 2026-12-15 (gate fixes + Vice Restoration branding)
 
 The counts above are historical records. The tree today runs **198 tests /
-2473 checks**, and `cmake\mutation-probe.sh` carries **89** probes, all caught.
+2477 checks**, and `cmake\mutation-probe.sh` carries **89** probes, all caught.
 Two of the new probes cover the branding pack: the theme must point at its
 banner, and its logo must name a file that ships. The addon and its Kerosene
 page are both named **Vice Restoration**; the F4 header look is the **Vice

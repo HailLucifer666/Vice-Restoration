@@ -396,6 +396,39 @@ TEST(Branding_ThemeReferencesExist) {
         CHECK(fs::file_size(image) > 1000u);
     }
 
+    // Kerosene draws banner_image stretched across the menu header (~5.2:1 at
+    // the default menu width) and logo_image centred over it at 70% of the
+    // header height, capped at 80% of the menu width. Art drawn at another
+    // ratio squashes the scene, and a logo wider than the cap shrinks; a
+    // wordmark painted into the banner lands under the centred logo (the
+    // "VR over the title" defect). Pin both ratios.
+    auto pngSize = [&dir, &get](const char* key, unsigned* w, unsigned* h) {
+        const std::string value = get(key);
+        if (value.empty()) return false;
+        std::ifstream file(dir / fs::path(value), std::ios::binary);
+        unsigned char head[24] = {};
+        file.read(reinterpret_cast<char*>(head), sizeof head);
+        if (file.gcount() != static_cast<std::streamsize>(sizeof head)) return false;
+        auto be32 = [](const unsigned char* p) {
+            return (unsigned(p[0]) << 24) | (unsigned(p[1]) << 16) | (unsigned(p[2]) << 8) | unsigned(p[3]);
+        };
+        *w = be32(head + 16);
+        *h = be32(head + 20);
+        return *w > 0 && *h > 0;
+    };
+    unsigned bw = 0, bh = 0, lw = 0, lh = 0;
+    CHECK(pngSize("banner_image", &bw, &bh));
+    CHECK(pngSize("logo_image", &lw, &lh));
+    if (bw && bh) {
+        const double aspect = double(bw) / double(bh);
+        CHECK(aspect > 4.9 && aspect < 5.5);
+    }
+    if (lw && lh) {
+        const double aspect = double(lw) / double(lh);
+        // 0.088 * 0.70 * aspect * (9/16) <= 0.80 * 0.25  =>  aspect <= 5.77.
+        CHECK(aspect > 3.0 && aspect < 5.7);
+    }
+
     // Kerosene 0.10.2 reads theme_file, then forces Christmas when
     // holiday_2026 is absent. The installer must write the flag too or a fresh
     // install shows the stock Kerosene banner and palette.
