@@ -51,6 +51,8 @@ int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services
 
     page_ = kerosene::PageContext{};
     page_.restoration = restoration_;
+    deliveries_.Attach(restoration_, &api_);
+    page_.delivery = &deliveries_;
 
     {
         const features::GarageLedger& garage = restoration_->garage();
@@ -133,6 +135,9 @@ int Instance::subscription_count() const {
 
 void Instance::TearDown() {
     tick_registered_ = false;
+    // Cancel queued delivery work before the Restoration it was prepared against
+    // disappears; the worker holds only its own task copy from here on.
+    deliveries_.Detach();
     sub_spawned_ = 0;
     sub_teleported_ = 0;
     sub_effects_off_ = 0;
@@ -149,7 +154,8 @@ void Instance::TearDown() {
 
 void Instance::OnTick(void* user, double dt_seconds) {
     if (auto* self = static_cast<Instance*>(user); self != nullptr && self->restoration_ != nullptr) {
-        self->restoration_->Tick(dt_seconds);
+        self->deliveries_.Poll();
+        if (self->restoration_ != nullptr) self->restoration_->Tick(dt_seconds);
     }
 }
 

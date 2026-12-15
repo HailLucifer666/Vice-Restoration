@@ -11,11 +11,15 @@
 
 namespace gta6::kerosene {
 
+class DeliveryCoordinator;
+
 // What every row callback receives. Owned by the caller (the addon, or a test),
 // so nothing here has to live in a global and tests can build several pages.
 struct PageContext {
     features::Restoration* restoration = nullptr;
     const Api* api = nullptr;
+    // Owner-managed delivery pipeline; null in tests that build a page alone.
+    DeliveryCoordinator* delivery = nullptr;
 
     // Kerosene may hold label and option pointers across frames, so the page
     // owns every string it hands over. This struct is owned by Instance, so

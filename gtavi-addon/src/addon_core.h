@@ -12,6 +12,7 @@
 
 #include "features/restoration.h"
 #include "kerosene/api.h"
+#include "kerosene/delivery.h"
 #include "kerosene/pages.h"
 #include "kerosene_addon.h"
 #include "ports/services.h"
@@ -59,6 +60,7 @@ private:
     features::Restoration* restoration_ = nullptr;
 
     kerosene::Api api_{nullptr};
+    kerosene::DeliveryCoordinator deliveries_{};
     kerosene::PageContext page_{};
     kerosene::PageHandles handles_{};
     bool tick_registered_ = false;

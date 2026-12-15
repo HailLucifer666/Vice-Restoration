@@ -77,9 +77,14 @@ public:
     bool unregistered = false;
     std::uint32_t state_flags = 0;
 
-    // Jobs run inline, so a test sees the outcome of a posted action at once.
+    // Jobs run inline by default, so a test sees the outcome of a posted action
+    // at once. Set defer_jobs to model Kerosene's real worker fiber and call
+    // RunJobs() when the test wants the worker to run.
     int jobs = 0;
     bool fail_post_job = false;
+    bool defer_jobs = false;
+    std::vector<std::pair<KeroJobFn, void*>> queued_jobs;
+    void RunJobs();
 
     // ---- helpers used by tests -------------------------------------------
     const ItemRecord* Find(const std::string& label) const;

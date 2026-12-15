@@ -63,8 +63,12 @@ int32_t PostJob(void* ctx, const char* /*label*/, KeroJobFn fn, void* user) {
     if (fake == nullptr) return KEROSENE_BAD_ARG;
     ++fake->jobs;
     if (fake->fail_post_job) return KEROSENE_ERROR;
-    // Inline: Kerosene's real worker is asynchronous, and a test that had to
-    // pump a queue would be testing the fake's scheduling, not the addon.
+    if (fake->defer_jobs) {
+        if (fn != nullptr) fake->queued_jobs.emplace_back(fn, user);
+        return KEROSENE_OK;
+    }
+    // Inline by default so existing menu tests see the job outcome at once. A
+    // concurrency test flips defer_jobs and drives the queue explicitly.
     if (fn != nullptr) fn(user);
     return KEROSENE_OK;
 }
@@ -405,6 +409,16 @@ std::string FakeKerosene::TextOf(const std::string& label) const {
     char buffer[KEROSENE_MAX_DESCRIPTION] = {};
     item->text(item->user, buffer, sizeof buffer);
     return std::string(buffer);
+}
+
+void FakeKerosene::RunJobs() {
+    // Move the current queue out first so a job that posts another job stays
+    // queued for the next pump instead of running recursively.
+    std::vector<std::pair<KeroJobFn, void*>> jobs_now;
+    jobs_now.swap(queued_jobs);
+    for (const auto& job : jobs_now) {
+        if (job.first != nullptr) job.first(job.second);
+    }
 }
 
 void FakeKerosene::RunTick(double dt) {

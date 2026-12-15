@@ -271,6 +271,7 @@ void GarageLedger::ClearRecords() {
     record_count_ = 0;
     active_out_handle_ = 0;
     active_out_model_[0] = '\0';
+    pending_delivery_token_ = 0;
 }
 
 bool GarageLedger::SplitVehicleFields(const char* line, std::size_t len, char (*parts)[64]) {
@@ -620,7 +621,10 @@ OpResult GarageLedger::TrySaveCurrentVehicleToGarage() {
 
 // ---- call ------------------------------------------------------------------
 
-OpResult GarageLedger::TryCallPersonalVehicle() {
+OpResult GarageLedger::BeginPersonalVehicleDelivery(DeliveryPlan* out) {
+    if (out == nullptr) return Fail(OpStatus::SpawnFailed, "No delivery plan.");
+    *out = DeliveryPlan{};
+
     ports::IPlayerService* p = services_.player;
     if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
     if (garage_count_ == 0) {
@@ -628,9 +632,10 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
                     "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
     }
     if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
-
-    if (Record* existing = FindOutRecord()) {
-        (void)existing;
+    if (pending_delivery_token_ != 0) {
+        return Fail(OpStatus::DeliveryInProgress, "A delivery is already in progress.");
+    }
+    if (FindOutRecord() != nullptr) {
         return Fail(OpStatus::AlreadyOut, "Your personal vehicle is already out.");
     }
 
@@ -654,7 +659,6 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
                     "Delivery unavailable: Kerosene's vehicles.txt was not found "
                     "(see ViceHook.log).");
     }
-    // The ledger token must resolve to a real game key before anything spawns.
     if (!ModelKnown(*services_.catalog, chosen->model_id)) {
         return Fail(OpStatus::SpawnFailed,
                     "This car's model is not in the game's vehicle table; delivery refused.");
@@ -669,16 +673,57 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
         return Fail(OpStatus::SpawnFailed, "No clear road nearby; move to a street and retry.");
     }
 
-    int handle = 0;
-    if (!v->SpawnPersonalVehicle(chosen->model_id, spawn, &handle) || handle <= 0) {
-        return Fail(OpStatus::SpawnFailed, "The engine refused the spawn; see ViceHook.log.");
-    }
+    Copy(out->garage_id, sizeof out->garage_id, chosen->garage_id);
+    Copy(out->model_id, sizeof out->model_id, chosen->model_id);
+    out->slot = chosen->slot;
+    out->spawn = spawn;
+    std::uint64_t token = next_delivery_token_++;
+    if (token == 0) token = next_delivery_token_++;
+    if (next_delivery_token_ == 0) next_delivery_token_ = 1;
+    out->token = token;
+    pending_delivery_token_ = token;
+    return OpResult{};
+}
 
-    // The engine can return a different model than the one requested (a fallback
-    // or a recycled handle). Accepting it would book the wrong car as "out" and
-    // leave the real one unreachable, so the delivery is cancelled instead.
+OpResult GarageLedger::CommitPersonalVehicleDelivery(const DeliveryPlan& plan, int handle) {
+    if (plan.token == 0 || plan.token != pending_delivery_token_) {
+        return Fail(OpStatus::SpawnFailed, "Delivery was cancelled or superseded.");
+    }
+    // The attempt is terminal from here: a failure must not leave the token
+    // reserved or a retry could spawn a second car for the same record.
+    pending_delivery_token_ = 0;
+    if (handle <= 0) return Fail(OpStatus::SpawnFailed, "The engine returned no vehicle handle.");
+
+    ports::IPlayerService* p = services_.player;
+    if (p != nullptr && p->IsOnlineSession()) return Fail(OpStatus::BlockedInOnline, "Blocked in an Online session.");
+    if (garage_count_ == 0) {
+        return Fail(OpStatus::LocationDataMissing,
+                    "Property data is missing or invalid; garages are disabled (see ViceHook.log).");
+    }
+    if (ledger_corrupt_) return Fail(OpStatus::LedgerCorrupt, "Garage ledger is unreadable; refusing to touch it.");
+    if (FindOutRecord() != nullptr) return Fail(OpStatus::AlreadyOut, "Your personal vehicle is already out.");
+
+    Record* chosen = nullptr;
+    for (int i = 0; i < record_count_; ++i) {
+        if (records_[i].state == VehicleState::Stored && IsAccessible(records_[i]) &&
+            records_[i].slot == plan.slot &&
+            EqualsIgnoreCase(records_[i].garage_id, plan.garage_id) &&
+            EqualsIgnoreCase(records_[i].model_id, plan.model_id)) {
+            chosen = &records_[i];
+            break;
+        }
+    }
+    if (chosen == nullptr) {
+        return Fail(OpStatus::NothingStored, "The stored vehicle changed before delivery finished.");
+    }
+    ports::IVehicleService* v = services_.vehicle;
+    if (v == nullptr) return Fail(OpStatus::SpawnFailed, "Vehicle service unavailable.");
+    if (services_.catalog == nullptr || !services_.catalog->Ready() ||
+        !ModelKnown(*services_.catalog, chosen->model_id)) {
+        return Fail(OpStatus::SpawnFailed,
+                    "This car's model is not in the game's vehicle table; delivery refused.");
+    }
     if (!v->IsVehicleAliveWithModel(handle, chosen->model_id)) {
-        v->DeleteEntity(handle);
         return Fail(OpStatus::SpawnFailed,
                     "The engine returned a different vehicle; delivery cancelled.");
     }
@@ -691,7 +736,6 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
         chosen->state = VehicleState::Stored;
         active_out_handle_ = 0;
         active_out_model_[0] = '\0';
-        v->DeleteEntity(handle);
         return Fail(OpStatus::PersistenceFailed, "Save failed; delivery rolled back.");
     }
 
@@ -700,6 +744,37 @@ OpResult GarageLedger::TryCallPersonalVehicle() {
     std::snprintf(ok.message, sizeof ok.message, "Mechanic delivered your %s.",
                   listing != nullptr ? listing->name : chosen->model_id);
     return ok;
+}
+
+void GarageLedger::CancelPersonalVehicleDelivery(const DeliveryPlan& plan) {
+    if (plan.token != 0 && plan.token == pending_delivery_token_) pending_delivery_token_ = 0;
+}
+
+OpResult GarageLedger::TryCallPersonalVehicle() {
+    DeliveryPlan plan;
+    OpResult begun = BeginPersonalVehicleDelivery(&plan);
+    if (!begun.ok()) return begun;
+
+    ports::IVehicleService* v = services_.vehicle;
+    int handle = 0;
+    if (!v->SpawnPersonalVehicle(plan.model_id, plan.spawn, &handle) || handle <= 0) {
+        CancelPersonalVehicleDelivery(plan);
+        return Fail(OpStatus::SpawnFailed, "The engine refused the spawn; see ViceHook.log.");
+    }
+
+    // The engine can return a different model than the one requested (a fallback
+    // or a recycled handle). Accepting it would book the wrong car as "out" and
+    // leave the real one unreachable, so the delivery is cancelled instead.
+    if (!v->IsVehicleAliveWithModel(handle, plan.model_id)) {
+        v->DeleteEntity(handle);
+        CancelPersonalVehicleDelivery(plan);
+        return Fail(OpStatus::SpawnFailed,
+                    "The engine returned a different vehicle; delivery cancelled.");
+    }
+
+    const OpResult committed = CommitPersonalVehicleDelivery(plan, handle);
+    if (!committed.ok()) v->DeleteEntity(handle);
+    return committed;
 }
 
 // ---- store -----------------------------------------------------------------
@@ -1226,6 +1301,9 @@ LoadOutcome GarageLedger::LoadState() {
     quarantined_count_ = 0;
     load_detail_[0] = '\0';
     last_load_ = LoadOutcome::Unavailable;
+    // A load replaces the record table; any staged delivery from the previous
+    // table must not be able to commit against numbers with the same names.
+    pending_delivery_token_ = 0;
 
     ports::IPersistence* store = services_.persistence;
     if (store == nullptr) {

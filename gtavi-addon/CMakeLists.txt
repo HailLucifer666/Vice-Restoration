@@ -73,6 +73,7 @@ add_library(restoration_core STATIC
     src/features/stocks.cpp
     src/features/wallet.cpp
     src/features/wanted.cpp
+    src/kerosene/delivery.cpp
     src/kerosene/pages.cpp
     src/kerosene/persistence.cpp
     src/wiring.cpp

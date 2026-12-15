@@ -73,6 +73,8 @@ enum class OpStatus : int {
     // The property table is missing or malformed. Distinct from UnknownGarage:
     // this is "the addon has no data", not "that id is not one of ours".
     LocationDataMissing = 20,
+    // A worker is already loading/spawning a car or a staged result is in flight.
+    DeliveryInProgress = 21,
 };
 
 struct OpResult {
@@ -81,6 +83,18 @@ struct OpResult {
     char message[192] = {};
 
     bool ok() const { return status == OpStatus::Succeeded; }
+};
+
+// A delivery split across the UI and worker fibers. The UI prepares the plan
+// and reserves its own record identity; the worker only waits/spawns; the UI
+// commits the plan when the result comes back. The token makes a stale result
+// from a cancelled, superseded, reloaded or re-initialised session harmless.
+struct DeliveryPlan {
+    char garage_id[48] = {};
+    char model_id[48] = {};
+    int slot = -1;
+    ports::RoadSpawn spawn{};
+    std::uint64_t token = 0;
 };
 
 struct GarageDef {
@@ -153,6 +167,15 @@ public:
     OpResult TryCallPersonalVehicle();
     OpResult TryStoreActiveVehicle();
     OpResult TryPayInsuranceClaim();
+
+    // Worker/UI split used by the delivery job (added 2026-12-15 after the
+    // re-init race audit). Begin validates and reserves the exact garage/slot
+    // on the UI fiber; the worker only spawns; Commit applies the result on the
+    // UI fiber if the reservation is still current.
+    OpResult BeginPersonalVehicleDelivery(DeliveryPlan* out);
+    OpResult CommitPersonalVehicleDelivery(const DeliveryPlan& plan, int handle);
+    void CancelPersonalVehicleDelivery(const DeliveryPlan& plan);
+    bool DeliveryPending() const { return pending_delivery_token_ != 0; }
 
     // Advances the personal-vehicle reconciliation. Idempotent.
     void SlowTick(int game_time_ms);
@@ -247,6 +270,11 @@ private:
     Owner viewer_ = Owner::Unknown;
     bool share_across_characters_ = false;
     bool ledger_corrupt_ = false;
+
+    // Delivery cancellation/token state. Tokens never repeat within one ledger
+    // instance; LoadState/ClearRecords drop any pending token.
+    std::uint64_t next_delivery_token_ = 1;
+    std::uint64_t pending_delivery_token_ = 0;
 
     LoadOutcome last_load_ = LoadOutcome::Fresh;
     char load_detail_[64] = {};

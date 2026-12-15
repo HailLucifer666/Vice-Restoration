@@ -313,11 +313,7 @@ probe "the catalogue is never installed" \
       "    const data::VehicleCatalogue* catalogue = nullptr;" \
       "Catalogue_ListingsComeFromThePriceFileNotTheModelTable"
 
-probe "the call row runs on the menu fiber again" \
-      src/kerosene/pages.cpp \
-      "    if (c->api->PostJob(\"Delivering the personal vehicle\", &CallVehicleJob, user) != KEROSENE_OK) {" \
-      "    if (true) {" \
-      "Row_CallVehicleDeliversThroughAJob"
+# The call-row job probe lives with the red-team slice probes below.
 
 # ---------------------------------------------------------------------------
 # Leonida first-launch probes, written and run 2026-12-15. Each kills a guard
@@ -436,6 +432,40 @@ probe "the spawned car is tracked as a player target" \
       "        const int handle = ToId(vehicle);" \
       "        const int handle = Track(vehicle);" \
       "Adapter_TargetLookupsDoNotLeakHandleSlots"
+
+# ---------------------------------------------------------------------------
+# Red-team slices — 2026-12-15. Each kills a guard from the audit.
+# ---------------------------------------------------------------------------
+
+probe "blackjack hand bound accepts the thirteenth card" \
+      src/features/blackjack.cpp \
+      "    if (count < 0 || count >= kMaxCards) return false;" \
+      "    if (count < 0 || count >= kMaxCards) return true;" \
+      "Blackjack_HandStorageRefusesTheThirteenthCard"
+
+probe "dealer natural loses to a player 3-card 21" \
+      src/features/blackjack.cpp \
+      "    if (dealer.IsBlackjack()) return Outcome::DealerWins;" \
+      "    if (false) return Outcome::DealerWins;" \
+      "Blackjack_DealerNaturalResolvesBeforeTotals"
+
+probe "delivery commit ignores its reservation token" \
+      src/features/garage.cpp \
+      "    if (plan.token == 0 || plan.token != pending_delivery_token_) {" \
+      "    if (plan.token == 0) {" \
+      "Delivery_LedgerReloadWhileJobPendingReleasesTheSpawnedCar"
+
+probe "delivery teardown leaves a queued worker uncancelled" \
+      src/kerosene/delivery.cpp \
+      "        pending_->canceled.store(true);" \
+      "        ;" \
+      "Delivery_ReinitDoesNotLetAnOldWorkerDeliverIntoTheNewSession"
+
+probe "the call row runs on the UI fiber again" \
+      src/kerosene/pages.cpp \
+      "    c->delivery->PostPersonalVehicle();" \
+      "    (void)c->restoration->garage().TryCallPersonalVehicle();" \
+      "Row_CallVehicleDeliversThroughAJob"
 
 # The theme is a data file the host reads, so the branding contract test is the
 # only guard. These two prove it notices a pack that would install looking like

@@ -953,26 +953,191 @@ TEST(Row_BribeActionAnnouncesTheOutcome) {
     CHECK_EQ(rig.world.player.wanted, 0);
 }
 
+TEST(Delivery_JobDoesNotTouchLedgerUntilUiTick) {
+    // The worker fiber may wait for the model, so it publishes only a spawn
+    // result. The UI fiber owns the ledger, the save and the notification.
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    rig.kerosene.defer_jobs = true;
+
+    rig.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
+    CHECK_EQ(rig.kerosene.queued_jobs.size(), static_cast<size_t>(1));
+    const auto* record = rig.node().garage().RecordAt(0);
+    CHECK(record != nullptr);
+    if (record != nullptr) CHECK_EQ(record->state, gta6::features::VehicleState::Stored);
+    CHECK(!rig.node().garage().HasActiveOut());
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
+
+    // Worker finishes and returns a handle, but the ledger is still untouched.
+    rig.kerosene.RunJobs();
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 1);
+    record = rig.node().garage().RecordAt(0);
+    if (record != nullptr) CHECK_EQ(record->state, gta6::features::VehicleState::Stored);
+    CHECK(!rig.node().garage().HasActiveOut());
+
+    // The next UI tick applies the completed result exactly once.
+    rig.kerosene.RunTick(0.3);
+    record = rig.node().garage().RecordAt(0);
+    if (record != nullptr) CHECK_EQ(record->state, gta6::features::VehicleState::Out);
+    CHECK(rig.node().garage().HasActiveOut());
+    bool delivered = false;
+    for (const std::string& message : rig.kerosene.notifications) {
+        if (message.find("Mechanic delivered") != std::string::npos) delivered = true;
+    }
+    CHECK(delivered);
+}
+
+TEST(Delivery_ReinitDoesNotLetAnOldWorkerDeliverIntoTheNewSession) {
+    // The old job captured the page pointer (or restoration pointer). After a
+    // shutdown and re-init that memory describes a new session; a late worker
+    // must not deliver a car into it.
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    rig.kerosene.defer_jobs = true;
+    rig.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
+    CHECK_EQ(rig.kerosene.queued_jobs.size(), static_cast<size_t>(1));
+
+    rig.instance.Shutdown();
+    CHECK_EQ(rig.instance.Init(&rig.kerosene.api, rig.world.services),
+             static_cast<int32_t>(KEROSENE_OK));
+    const int spawns_before = rig.world.vehicle.spawn_calls;
+
+    rig.kerosene.RunJobs();
+    rig.kerosene.RunTick(0.3);
+    CHECK_EQ(rig.world.vehicle.spawn_calls, spawns_before);
+    CHECK(!rig.instance.restoration()->garage().HasActiveOut());
+    const auto* record = rig.instance.restoration()->garage().RecordAt(0);
+    CHECK(record != nullptr);
+    if (record != nullptr) CHECK_EQ(record->state, gta6::features::VehicleState::Stored);
+}
+
+TEST(Delivery_LedgerReloadWhileJobPendingReleasesTheSpawnedCar) {
+    // A reload replaces the record table and clears the reservation token. The
+    // worker may still return a handle; the UI must refuse to commit it and
+    // release the spawned entity rather than leaving an untracked car in world.
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    rig.kerosene.defer_jobs = true;
+    rig.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
+    CHECK_EQ(rig.kerosene.queued_jobs.size(), static_cast<size_t>(1));
+    CHECK(rig.node().garage().DeliveryPending());
+
+    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
+    CHECK(!rig.node().garage().DeliveryPending());
+
+    rig.kerosene.RunJobs();
+    rig.kerosene.RunTick(0.3);
+    CHECK_EQ(rig.world.vehicle.delete_calls, 1);
+    CHECK(!rig.node().garage().HasActiveOut());
+    const auto* record = rig.node().garage().RecordAt(0);
+    CHECK(record != nullptr);
+    if (record != nullptr) CHECK_EQ(record->state, gta6::features::VehicleState::Stored);
+}
+
+TEST(Delivery_ShutdownCancelsAQueuedWorkerBeforeItTouchesTheVehicle) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    rig.kerosene.defer_jobs = true;
+    rig.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
+    CHECK_EQ(rig.kerosene.queued_jobs.size(), static_cast<size_t>(1));
+
+    rig.instance.Shutdown();
+    rig.kerosene.RunJobs();
+    CHECK_EQ(rig.world.vehicle.spawn_calls, 0);
+    CHECK_EQ(rig.world.vehicle.delete_calls, 0);
+}
+
+TEST(Blackjack_DealerNaturalResolvesBeforeTotals) {
+    // Dealer 21 in two cards beats a player 21 made from three or more cards.
+    // The public path settles a dealer natural at deal; this also pins the
+    // ordinary player-natural and dealer-natural outcomes.
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& bj = rig.node().blackjack();
+    bj.ForceNextCard(1, gta6::features::Suit::Spades);
+    bj.ForceNextCard(1, gta6::features::Suit::Clubs);
+    bj.ForceNextCard(13, gta6::features::Suit::Hearts);
+    bj.ForceNextCard(10, gta6::features::Suit::Diamonds);
+    CHECK(bj.Deal(100));
+    CHECK_EQ(bj.outcome(), gta6::features::Outcome::Push);
+    CHECK_EQ(rig.economy.cash, 1000);
+
+    // A lone dealer natural beats a non-natural player hand.
+    Rig second;
+    second.economy.cash = 1000;
+    auto& other = second.node().blackjack();
+    other.ForceNextCard(10, gta6::features::Suit::Spades);
+    other.ForceNextCard(1, gta6::features::Suit::Clubs);
+    other.ForceNextCard(9, gta6::features::Suit::Hearts);
+    other.ForceNextCard(13, gta6::features::Suit::Diamonds);
+    CHECK(other.Deal(100));
+    CHECK_EQ(other.outcome(), gta6::features::Outcome::DealerWins);
+    CHECK_EQ(second.economy.cash, 900);
+
+    // Direct rule test: dealer natural (A,K) beats a player 3-card 21 (7,7,7).
+    gta6::features::Hand player;
+    player.AddCard(gta6::features::Card{7, gta6::features::Suit::Spades});
+    player.AddCard(gta6::features::Card{7, gta6::features::Suit::Hearts});
+    player.AddCard(gta6::features::Card{7, gta6::features::Suit::Clubs});
+    gta6::features::Hand dealer;
+    dealer.AddCard(gta6::features::Card{1, gta6::features::Suit::Diamonds});
+    dealer.AddCard(gta6::features::Card{13, gta6::features::Suit::Spades});
+    CHECK_EQ(gta6::features::Blackjack::ResolveOutcome(player, dealer),
+             gta6::features::Outcome::DealerWins);
+}
+
+TEST(Blackjack_HandStorageRefusesTheThirteenthCard) {
+    gta6::features::Hand hand;
+    for (int i = 0; i < gta6::features::Hand::kMaxCards; ++i) {
+        CHECK(hand.AddCard(gta6::features::Card{2, gta6::features::Suit::Clubs}));
+    }
+    CHECK_EQ(hand.count, gta6::features::Hand::kMaxCards);
+    CHECK(!hand.AddCard(gta6::features::Card{2, gta6::features::Suit::Clubs}));
+    CHECK_EQ(hand.count, gta6::features::Hand::kMaxCards);
+}
+
 TEST(Row_CallVehicleDeliversThroughAJob) {
     // Delivery loads a model and waits for it, so the row must hand the work to
-    // Kerosene's worker instead of blocking the menu fiber. The fake runs the
-    // job inline and counts it, so this fails if the row ever calls the engine
-    // directly again.
-    NoDataRig rig;
-    rig.world.persistence.files["garage.dat"] =
-        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
-        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
-        "RECORD_COUNT=3\nEND_OF_FILE\n";
-    CHECK_EQ(rig.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
+    // Kerosene's worker and apply the result on the UI tick. The fake can defer
+    // the job, so this fails if the row calls the engine directly or applies the
+    // result off the UI fiber.
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    rig.kerosene.defer_jobs = true;
     const int before = rig.kerosene.jobs;
 
     rig.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
     CHECK_EQ(rig.kerosene.jobs, before + 1);
+    CHECK_EQ(rig.kerosene.queued_jobs.size(), static_cast<size_t>(1));
+    rig.kerosene.RunJobs();
+    rig.kerosene.RunTick(0.3);
 
-    // And the outcome reached the player from inside the job: with no table the
-    // message names the data file, which is the cause the player can act on.
-    bool named_the_cause = false;
+    bool delivered = false;
     for (const std::string& message : rig.kerosene.notifications) {
+        if (message.find("Mechanic delivered") != std::string::npos) delivered = true;
+    }
+    CHECK(delivered);
+
+    // The refusal cause is still named before any job is posted.
+    NoDataRig no_data;
+    no_data.world.persistence.files["garage.dat"] =
+        "GARAGE_SCHEMA=3\nSLOT=addon_default\nGARAGE=garage.port_gellhorn\n"
+        "VEH=garage.port_gellhorn|0|sultan|Stored|Shared|0\n"
+        "RECORD_COUNT=3\nEND_OF_FILE\n";
+    CHECK_EQ(no_data.node().garage().LoadState(), gta6::features::LoadOutcome::Loaded);
+    no_data.kerosene.Press(gta6::kerosene::labels::kCallVehicle);
+    bool named_the_cause = false;
+    for (const std::string& message : no_data.kerosene.notifications) {
         if (message.find("vehicles.txt") != std::string::npos) named_the_cause = true;
     }
     CHECK(named_the_cause);

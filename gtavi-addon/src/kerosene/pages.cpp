@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "kerosene/delivery.h"
+
 namespace gta6::kerosene {
 namespace {
 
@@ -209,26 +211,16 @@ void OnBuySelectedVehicle(void* user, int32_t index) {
     if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
 }
 
-void CallVehicleJob(void* user) {
-    PageContext* c = Ctx(user);
-    features::Restoration* r = R(user);
-    if (r == nullptr) return;
-    const features::OpResult result = r->garage().TryCallPersonalVehicle();
-    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
-}
-
 void OnCallVehicle(void* user) {
     PageContext* c = Ctx(user);
-    features::Restoration* r = R(user);
-    if (r == nullptr) return;
     if (c == nullptr || c->api == nullptr) return;
-
-    // Delivery asks the engine to load a model and then waits for it, which is
-    // legal only on Kerosene's worker fiber. Doing it here would stall the menu
-    // for up to five seconds.
-    if (c->api->PostJob("Delivering the personal vehicle", &CallVehicleJob, user) != KEROSENE_OK) {
-        c->api->Notify("Delivery unavailable: Kerosene refused the worker job.");
+    if (c->delivery == nullptr) {
+        Notify(c, "Delivery unavailable: the addon is not active.");
+        return;
     }
+    // The coordinator validates on this fiber, posts only the wait/spawn to
+    // Kerosene's worker fiber, and applies the result on a later UI tick.
+    c->delivery->PostPersonalVehicle();
 }
 
 void OnStoreVehicle(void* user) {

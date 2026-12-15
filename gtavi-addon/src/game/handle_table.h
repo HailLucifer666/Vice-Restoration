@@ -16,6 +16,8 @@
 // exercise the exact class the adapter runs.
 // ---------------------------------------------------------------------------
 
+#include <mutex>
+
 namespace gta6::game {
 
 template <typename Entity, int kSlots = 8>
@@ -26,19 +28,17 @@ public:
     // The id this entity already holds, or 0. Never allocates: a read that only
     // needs to look a handle up must not consume one of the eight slots.
     int Find(const Entity& entity) const {
-        if (!entity.valid()) return 0;
-        for (const Slot& slot : slots_) {
-            if (slot.id != 0 && slot.entity == entity) return slot.id;
-        }
-        return 0;
+        std::lock_guard<std::mutex> lock(mutex_);
+        return FindLocked(entity);
     }
 
     // Allocates a slot for a new entity, or 0 when the table is full. Separate
     // from ToId so a caller that caches lookups can tell whether it owns the
     // slot (and may release it) instead of borrowing one another owner holds.
     int Allocate(const Entity& entity) {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (!entity.valid()) return 0;
-        const int existing = Find(entity);
+        const int existing = FindLocked(entity);
         if (existing != 0) return existing;
         for (Slot& slot : slots_) {
             if (slot.id == 0) {
@@ -56,6 +56,7 @@ public:
 
     Entity FromId(int id) const {
         if (id <= 0) return Entity{};
+        std::lock_guard<std::mutex> lock(mutex_);
         for (const Slot& slot : slots_) {
             if (slot.id == id) return slot.entity;
         }
@@ -66,6 +67,7 @@ public:
     // entity itself is released by the caller; this only frees the slot.
     void Release(int id) {
         if (id <= 0) return;
+        std::lock_guard<std::mutex> lock(mutex_);
         for (Slot& slot : slots_) {
             if (slot.id == id) {
                 slot.id = 0;
@@ -76,12 +78,21 @@ public:
     }
 
     int Used() const {
+        std::lock_guard<std::mutex> lock(mutex_);
         int used = 0;
         for (const Slot& slot : slots_) used += slot.id != 0 ? 1 : 0;
         return used;
     }
 
 private:
+    int FindLocked(const Entity& entity) const {
+        if (!entity.valid()) return 0;
+        for (const Slot& slot : slots_) {
+            if (slot.id != 0 && slot.entity == entity) return slot.id;
+        }
+        return 0;
+    }
+
     struct Slot {
         int id = 0;
         Entity entity{};
@@ -93,6 +104,10 @@ private:
         return id;
     }
 
+    // Delivery spawns on Kerosene's worker fiber while the UI tick reads and
+    // releases the same table. Every slot lookup/allocation/release takes this
+    // lock; the entity validity/native calls stay with the caller.
+    mutable std::mutex mutex_;
     Slot slots_[kSlots]{};
     int next_id_ = 1;
 };
