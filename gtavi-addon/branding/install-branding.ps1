@@ -62,14 +62,14 @@ foreach ($asset in $assets) {
 }
 
 # Prove the copies, not the intent.
-$pairs = @(@($srcIni, $destIni))
+$pairs = @(@{ Src = $srcIni; Dst = $destIni })
 foreach ($asset in $assets) {
-    $pairs += ,@($asset.FullName, (Join-Path $destAssets $asset.Name))
+    $pairs += @{ Src = $asset.FullName; Dst = (Join-Path $destAssets $asset.Name) }
 }
 foreach ($pair in $pairs) {
-    $source = (Get-FileHash -LiteralPath $pair[0] -Algorithm SHA256).Hash
-    $copy = (Get-FileHash -LiteralPath $pair[1] -Algorithm SHA256).Hash
-    if ($source -ne $copy) { throw "copy mismatch for $($pair[1])" }
+    $source = (Get-FileHash -LiteralPath $pair.Src -Algorithm SHA256).Hash
+    $copy = (Get-FileHash -LiteralPath $pair.Dst -Algorithm SHA256).Hash
+    if ($source -ne $copy) { throw "copy mismatch for $($pair.Dst)" }
 }
 Write-Host "installed: $destIni"
 Write-Host "installed: $destAssets ($($assets.Count) PNGs, all hash-verified)"
