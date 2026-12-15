@@ -120,6 +120,7 @@ struct Vehicle final : gta6::ports::IVehicleService {
 
     // ---- garage / personal vehicle ---------------------------------------
     bool alive = true;
+    bool alive_model_matches = true;
     bool spawn_ok = true;
     int spawn_handle = 600;
     float px = 0.0f, py = 0.0f, pz = 0.0f;
@@ -127,6 +128,7 @@ struct Vehicle final : gta6::ports::IVehicleService {
     float road_heading = 0.0f;               // what the "road node" says
     gta6::ports::RoadSpawn last_spawn{};     // what the spawn call received
     int road_calls = 0;
+    int position_calls = 0;
     bool in_vehicle = false;
     int current_vehicle = 0;
     std::string current_model = "sultan";
@@ -135,13 +137,16 @@ struct Vehicle final : gta6::ports::IVehicleService {
     int spawn_calls = 0;
     int delete_calls = 0;
     int mark_calls = 0;
+    int release_slot_calls = 0;
+    int reset_handles_calls = 0;
 
     bool supports_spawn = true;
     bool supports_model_identity = true;
     bool SupportsSpawn() override { return supports_spawn; }
     bool SupportsModelIdentity() override { return supports_model_identity; }
-    bool IsVehicleAliveWithModel(int, const char*) override { return alive; }
+    bool IsVehicleAliveWithModel(int, const char*) override { return alive && alive_model_matches; }
     bool GetVehiclePosition(int, float* x, float* y, float* z) override {
+        ++position_calls;
         *x = px; *y = py; *z = pz;
         return true;
     }
@@ -172,6 +177,8 @@ struct Vehicle final : gta6::ports::IVehicleService {
     }
     void DeleteEntity(int) override { ++delete_calls; }
     void MarkNoLongerNeeded(int) override { ++mark_calls; }
+    void ReleaseHandleSlot(int) override { ++release_slot_calls; }
+    void ResetHandles() override { ++reset_handles_calls; }
 };
 
 // In-memory persistence. `fail_write` refuses every write; `fail_write_name`

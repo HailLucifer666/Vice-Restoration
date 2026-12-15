@@ -390,6 +390,12 @@ std::vector<std::string> FakeKerosene::ItemLabelsInOrder() const {
     return out;
 }
 
+int FakeKerosene::ActiveSubscriptions() const {
+    int active = 0;
+    for (const Subscription& sub : subscriptions) active += sub.fn != nullptr ? 1 : 0;
+    return active;
+}
+
 void FakeKerosene::Press(const std::string& label) {
     if (ItemRecord* item = FindMutable(label); item != nullptr && item->action != nullptr) {
         item->action(item->user);

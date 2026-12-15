@@ -132,8 +132,11 @@ struct PlayerImpl final : ports::IPlayerService {
         const Entity ped = PlayerPed();
         if (ped.valid()) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(ped);
     }
-    void SetMaxWantedLevel(int) override {
-        LogOnce("restoration: SetMaxWantedLevel unsupported on this game build");
+    void SetMaxWantedLevel(int max_level) override {
+        if (max_level < 0) max_level = 0;
+        // SET_MAX_WANTED_LEVEL exists on 1.0.2.1 (natives.h:4926); this is the
+        // cap the wanted controller pushes once at start.
+        PLAYER::SET_MAX_WANTED_LEVEL(max_level);
     }
     bool ArePoliceSpottingPlayer() override {
         // Needs a nearby-ped walk plus a LOS native not confirmed here. Returning
@@ -440,6 +443,14 @@ struct VehicleImpl final : ports::IVehicleService {
                 static_cast<Any>(reinterpret_cast<std::uintptr_t>(&v)));
         }
         g_handles.Release(vehicle_handle);
+    }
+
+    void ReleaseHandleSlot(int vehicle_handle) override { g_handles.Release(vehicle_handle); }
+
+    void ResetHandles() override {
+        g_handles.ReleaseAll();
+        target_id_ = 0;
+        target_owned_ = false;
     }
 
 private:

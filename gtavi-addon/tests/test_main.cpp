@@ -1366,8 +1366,8 @@ TEST(Garage_144_StoreRequiresProximityThenReleasesTheEntity) {
     const auto near = rig.node().garage().TryStoreActiveVehicle();
     CHECK(near.ok());
     CHECK(!rig.node().garage().HasActiveOut());
-    CHECK_EQ(rig.world.vehicle.mark_calls, 1);
-    CHECK_EQ(rig.world.vehicle.delete_calls, 0);
+    CHECK_EQ(rig.world.vehicle.delete_calls, 1);
+    CHECK_EQ(rig.world.vehicle.mark_calls, 0);
 }
 
 TEST(Garage_145_StoreRefusedWhileThePlayerSitsInside) {
@@ -1398,7 +1398,8 @@ TEST(Garage_147_DestructionOpensAClaimAndPayingItRestoresTheCar) {
     CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
     CHECK(!rig.node().garage().HasActiveOut());
     CHECK_EQ(rig.node().garage().PendingClaimFee(), 6000);
-    CHECK_EQ(rig.world.vehicle.mark_calls, 1);
+    CHECK_EQ(rig.world.vehicle.mark_calls, 0);
+    CHECK_EQ(rig.world.vehicle.release_slot_calls, 1);
 
     const int before = rig.economy.cash;
     const auto claim = rig.node().garage().TryPayInsuranceClaim();
@@ -3029,7 +3030,17 @@ TEST(Garage_SaveCurrentVehicleValidatesTheModelToken) {
              gta6::features::OpStatus::UnknownVehicleModel);
 
     rig.world.vehicle.current_model = "ignus_2";
+    CHECK_EQ(rig.node().garage().TrySaveCurrentVehicleToGarage().status,
+             gta6::features::OpStatus::UnknownVehicleModel);
+    CHECK_EQ(rig.node().garage().RecordCount(), 0);
+
+    rig.world.vehicle.current_model = "sultan";
     CHECK(rig.node().garage().TrySaveCurrentVehicleToGarage().ok());
+    CHECK_EQ(rig.node().garage().RecordCount(), 1);
+
+    // Re-entering the same car must not fill the remaining slots with clones.
+    CHECK_EQ(rig.node().garage().TrySaveCurrentVehicleToGarage().status,
+             gta6::features::OpStatus::AlreadyTracked);
     CHECK_EQ(rig.node().garage().RecordCount(), 1);
 }
 
@@ -4007,6 +4018,119 @@ TEST(Money_ClaimRefundFailureBlocksFurtherBuying) {
     const auto blocked = rig.node().garage().TryBuyGarage("garage.grassrivers");
     CHECK_EQ(blocked.status, gta6::features::OpStatus::PersistenceFailed);
     CHECK(std::strstr(blocked.message, "blocked") != nullptr);
+}
+
+TEST(Shutdown_UnsubscribesEventsAndResetsHandles) {
+    Rig rig;
+    CHECK_EQ(rig.kerosene.ActiveSubscriptions(), 3);
+    rig.instance.Shutdown();
+    CHECK_EQ(rig.kerosene.ActiveSubscriptions(), 0);
+    CHECK_EQ(rig.world.vehicle.reset_handles_calls, 1);
+}
+
+TEST(Init_ReinitWithoutShutdownUnsubscribesOldEventsFirst) {
+    Rig rig;
+    CHECK_EQ(rig.kerosene.ActiveSubscriptions(), 3);
+    CHECK_EQ(rig.instance.Init(&rig.kerosene.api, rig.world.services),
+             static_cast<int32_t>(KEROSENE_OK));
+    CHECK_EQ(rig.kerosene.ActiveSubscriptions(), 3);
+    CHECK_EQ(rig.kerosene.subscriptions.size(), static_cast<size_t>(6));
+}
+
+TEST(Wiring_ReinitReloadsModelTableInsteadOfSeeingDuplicates) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("wiring_reload_catalog");
+    const std::string dir = PrepareDataDir(root);
+
+    fake::FakeKerosene kerosene;
+    kerosene.data_dir = dir;
+    fake::World world;
+    world.services.economy = nullptr;
+    world.services.persistence = nullptr;
+    world.services.catalog = nullptr;
+
+    gta6::addon::Wiring wiring;
+    const gta6::ports::Services first = wiring.Build(&kerosene.api, world.services);
+    CHECK(first.catalog != nullptr);
+    CHECK_EQ(wiring.catalog().Count(), 4);
+
+    const gta6::ports::Services second = wiring.Build(&kerosene.api, first);
+    CHECK(second.catalog != nullptr);
+    CHECK(wiring.catalog().Ready());
+    CHECK_EQ(wiring.catalog().Count(), 4);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_StoreRefusesARecycledHandleWithoutTouchingTheEntity) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+    rig.world.vehicle.alive = true;
+    rig.world.vehicle.alive_model_matches = false;  // handle now names another car
+    rig.world.vehicle.position_calls = 0;
+
+    const auto result = rig.node().garage().TryStoreActiveVehicle();
+    CHECK(!result.ok());
+    CHECK(std::strstr(result.message, "no longer") != nullptr);
+    CHECK_EQ(rig.world.vehicle.position_calls, 0);
+    CHECK_EQ(rig.world.vehicle.mark_calls, 0);
+    CHECK_EQ(rig.world.vehicle.delete_calls, 0);
+    CHECK_EQ(rig.world.vehicle.release_slot_calls, 1);
+    CHECK(rig.node().garage().HasActiveOut());
+}
+
+TEST(HandleTable_ReleaseAllClearsEverySlot) {
+    struct Entity {
+        std::uintptr_t value = 0;
+        bool valid() const { return value != 0; }
+        bool operator==(const Entity& other) const { return value == other.value; }
+    };
+    gta6::game::HandleTable<Entity, 4> table;
+    CHECK(table.Allocate(Entity{1}) > 0);
+    CHECK(table.Allocate(Entity{2}) > 0);
+    CHECK_EQ(table.Used(), 2);
+    table.ReleaseAll();
+    CHECK_EQ(table.Used(), 0);
+    CHECK_EQ(table.FromId(1).value, 0u);
+    CHECK(table.Allocate(Entity{3}) > 0);
+    CHECK_EQ(table.Used(), 1);
+}
+
+TEST(Wanted_AdapterWiresSetMaxWantedLevel) {
+    const std::string path =
+        std::string(GTAVI_SOURCE_DIR) + "\\src\\game\\vicehook_game.cpp";
+    const std::string src = ReadWholeFile(path);
+    CHECK(!src.empty());
+    const std::size_t fn = src.find("void SetMaxWantedLevel(int");
+    const std::size_t next = src.find("bool ArePoliceSpottingPlayer", fn);
+    CHECK(fn != std::string::npos);
+    CHECK(next != std::string::npos);
+    if (fn == std::string::npos || next == std::string::npos) return;
+    const std::string body = src.substr(fn, next - fn);
+    CHECK(body.find("PLAYER::SET_MAX_WANTED_LEVEL(max_level)") != std::string::npos);
+    CHECK(body.find("unsupported") == std::string::npos);
+}
+
+TEST(Catalog_LoadTextReplacesPriorEntries) {
+    gta6::data::ModelCatalog catalog;
+    CHECK_EQ(catalog.LoadText("Sports|alpha\n"), 1);
+    CHECK_EQ(catalog.Count(), 1);
+    CHECK_EQ(catalog.LoadText("Sports|beta\n"), 1);
+    CHECK_EQ(catalog.Count(), 1);
+    CHECK(catalog.Find("alpha") == nullptr);
+    CHECK(catalog.Find("beta") != nullptr);
+}
+
+TEST(Catalog_MissingFileClearsPriorEntries) {
+    gta6::data::ModelCatalog catalog;
+    CHECK_EQ(catalog.LoadText("Sports|alpha\n"), 1);
+    CHECK_EQ(catalog.LoadFile("Z:\\no-such-folder\\vehicles.txt"), 0);
+    CHECK(!catalog.Ready());
+    CHECK_EQ(catalog.Count(), 0);
 }
 
 // ---- entry point -----------------------------------------------------------

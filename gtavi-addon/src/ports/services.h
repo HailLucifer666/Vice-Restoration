@@ -123,6 +123,11 @@ struct IVehicleService {
     // the engine only ever asks for these on entities it spawned itself.
     virtual void DeleteEntity(int vehicle_handle) = 0;
     virtual void MarkNoLongerNeeded(int vehicle_handle) = 0;
+    // Frees only the port's slot mapping; never touches the game entity. Used
+    // for stale/recycled handles where the handle may now name another car.
+    virtual void ReleaseHandleSlot(int vehicle_handle) = 0;
+    // Drops every slot at addon teardown so a re-init starts with a clean table.
+    virtual void ResetHandles() = 0;
 };
 
 // ---- IWeaponService --------------------------------------------------------

@@ -520,7 +520,7 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
         api.AddAction(h.root, labels::kStoreVehicle, "Store the personal vehicle at a garage you own.",
                       &OnStoreVehicle, context);
     h.action_save_vehicle = api.AddAction(h.root, labels::kSaveVehicle,
-                                          "Clone the car you are sitting in into a free garage slot.",
+                                          "Save the car you are sitting in into a free garage slot.",
                                           &OnSaveCurrentVehicle, context);
     h.action_claim = api.AddAction(h.root, labels::kClaim,
                                    "Pay 10% of the car's price (minimum $500) to restore a destroyed "

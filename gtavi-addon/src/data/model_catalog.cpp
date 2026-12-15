@@ -175,6 +175,7 @@ bool ResolveExpectedKey(const ports::IModelCatalog* catalog, const char* token, 
 
 int ModelCatalog::LoadFile(const char* path, int* skipped) {
     if (skipped != nullptr) *skipped = 0;
+    Clear();
     if (path == nullptr) return 0;
 
     FILE* f = std::fopen(path, "rb");
@@ -198,6 +199,9 @@ int ModelCatalog::LoadFile(const char* path, int* skipped) {
 
 int ModelCatalog::LoadText(const char* text, int* skipped) {
     if (skipped != nullptr) *skipped = 0;
+    // A reload replaces the table; appending made every entry from vehicles.txt
+    // look like a duplicate on the second Wiring::Build and returned 0.
+    Clear();
     if (text == nullptr) return 0;
 
     int added = 0;

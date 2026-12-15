@@ -577,22 +577,36 @@ OpResult GarageLedger::TrySaveCurrentVehicleToGarage() {
         return Fail(OpStatus::AlreadyTracked, "This vehicle is already registered in your garage.");
     }
 
+    ports::IModelCatalog* catalog = services_.catalog;
+    if (catalog == nullptr || !catalog->Ready()) {
+        return Fail(OpStatus::UnknownVehicleModel,
+                    "Vehicle data missing; cannot verify this model.");
+    }
+
     // The engine reports a 0x key; store the name when the table knows it.
     char normalized[48];
-    NormalizeModelToken(services_.catalog, model, normalized, sizeof normalized);
+    NormalizeModelToken(catalog, model, normalized, sizeof normalized);
     Copy(model, sizeof model, normalized);
 
     if (!IsValidModelToken(model)) {
         return Fail(OpStatus::UnknownVehicleModel, "Could not identify this vehicle model.");
     }
+    if (!ModelKnown(*catalog, model)) {
+        return Fail(OpStatus::UnknownVehicleModel,
+                    "This model is not in the game's vehicle table; it cannot be saved.");
+    }
+    // Saving the same car repeatedly must not fill every free slot with copies.
+    for (int i = 0; i < record_count_; ++i) {
+        if (EqualsIgnoreCase(records_[i].model_id, model)) {
+            return Fail(OpStatus::AlreadyTracked, "This vehicle is already in your garage.");
+        }
+    }
 
     // Replace the engine's is_bike hint with the table's category when known:
     // the engine cannot answer it (no vehicle table on its side) and a bike
     // stored as a car breaks the slot/insurance split later.
-    if (services_.catalog != nullptr && services_.catalog->Ready()) {
-        if (const ports::ModelEntry* entry = services_.catalog->Find(model)) {
-            is_bike = std::strstr(entry->category, "Motorcycle") != nullptr;
-        }
+    if (const ports::ModelEntry* entry = catalog->Find(model)) {
+        is_bike = std::strstr(entry->category, "Motorcycle") != nullptr;
     }
 
     const GarageDef* target = nullptr;
@@ -810,6 +824,13 @@ OpResult GarageLedger::TryStoreActiveVehicle() {
     ports::IVehicleService* v = services_.vehicle;
     if (v == nullptr) return Fail(OpStatus::NotNearGarage, "Vehicle service unavailable.");
 
+    // A dead or recycled handle may now name another car. Refuse before reading
+    // its position or committing; release only our slot, never the entity.
+    if (!v->IsVehicleAliveWithModel(active_out_handle_, record->model_id)) {
+        v->ReleaseHandleSlot(active_out_handle_);
+        return Fail(OpStatus::VehicleGone, "Your personal vehicle is no longer in the world.");
+    }
+
     if (v->IsPlayerOccupyingVehicle(active_out_handle_)) {
         return Fail(OpStatus::PlayerInsideVehicle, "Step out of the vehicle first, then store it.");
     }
@@ -854,8 +875,9 @@ OpResult GarageLedger::TryStoreActiveVehicle() {
         return Fail(OpStatus::PersistenceFailed, "Save failed; store rolled back.");
     }
 
-    // Only after the ledger commits: the entity and its blip go.
-    v->MarkNoLongerNeeded(previous_handle);
+    // Only after the ledger commits: delete the world entity so a stored car
+    // cannot remain in the world and be duplicated alongside its garage record.
+    v->DeleteEntity(previous_handle);
 
     OpResult ok;
     std::snprintf(ok.message, sizeof ok.message, "Stored at %s.", near->name);
@@ -916,6 +938,9 @@ void GarageLedger::SlowTick(int /*game_time_ms*/) {
     // Online: drop the runtime handle without deleting anything, and leave the
     // ledger's Out record alone; it normalises on the next offline tick.
     if (p != nullptr && p->IsOnlineSession()) {
+        if (active_out_handle_ != 0 && services_.vehicle != nullptr) {
+            services_.vehicle->ReleaseHandleSlot(active_out_handle_);
+        }
         active_out_handle_ = 0;
         active_out_model_[0] = '\0';
         return;
@@ -956,8 +981,9 @@ void GarageLedger::SlowTick(int /*game_time_ms*/) {
             Copy(active_out_model_, sizeof active_out_model_, keep);
             return;
         }
-        // Detection releases the entity; it is already gone, but never deletes.
-        v->MarkNoLongerNeeded(released);
+        // Detection only frees our slot. The handle is stale and may now point
+        // at an unrelated recycled vehicle, so never call an entity verb on it.
+        v->ReleaseHandleSlot(released);
     }
 }
 

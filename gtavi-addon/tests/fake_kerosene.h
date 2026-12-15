@@ -72,6 +72,7 @@ public:
     std::vector<std::string> notifications;
     std::vector<std::string> logs;
     std::vector<Subscription> subscriptions;
+    int ActiveSubscriptions() const;
     std::vector<std::pair<uint32_t, uint64_t>> added_data;  // kind, key
     std::pair<KeroTickFn, void*> tick{nullptr, nullptr};
     bool unregistered = false;

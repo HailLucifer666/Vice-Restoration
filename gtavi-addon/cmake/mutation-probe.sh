@@ -160,7 +160,7 @@ probe "garage buy stops checking for Online"       src/features/garage.cpp      
 
 probe "garage keeps the record when the ledger write fails"       src/features/garage.cpp       "        --record_count_;  // roll back the just-added record"       "        ;"       "Garage_BuyPersistFailureRefundsAndRollsBack"
 
-probe "storing deletes the entity instead of releasing it"       src/features/garage.cpp       "    v->MarkNoLongerNeeded(previous_handle);"       "    v->DeleteEntity(previous_handle);"       "Garage_144_StoreRequiresProximityThenReleasesTheEntity"
+probe "storing leaves the car in the world instead of deleting it"       src/features/garage.cpp       "    v->DeleteEntity(previous_handle);"       "    v->MarkNoLongerNeeded(previous_handle);"       "Garage_144_StoreRequiresProximityThenReleasesTheEntity"
 
 probe "duplicate garage slot is accepted on load"       src/features/garage.cpp       "            for (int q = 0; q < record_n; ++q) {"       "            for (int q = record_n; q < record_n; ++q) {"       "Garage_DuplicateSlotOnDiskIsRejected"
 
@@ -505,6 +505,83 @@ probe "claim refund failure leaves buying unblocked" \
       "        return Fail(OpStatus::PersistenceFailed,
                     \"Save failed and the claim fee could not be refunded; buying is blocked.\");" \
       "Money_ClaimRefundFailureBlocksFurtherBuying"
+
+probe "the model catalog LoadFile keeps prior entries" \
+      src/data/model_catalog.cpp \
+      "    if (skipped != nullptr) *skipped = 0;
+    Clear();
+    if (path == nullptr) return 0;" \
+      "    if (skipped != nullptr) *skipped = 0;
+    // probe: no clear
+    if (path == nullptr) return 0;" \
+      "Catalog_MissingFileClearsPriorEntries"
+
+probe "the model catalog LoadText appends instead of replacing" \
+      src/data/model_catalog.cpp \
+      "    // A reload replaces the table; appending made every entry from vehicles.txt
+    // look like a duplicate on the second Wiring::Build and returned 0.
+    Clear();" \
+      "    // probe: no clear" \
+      "Catalog_LoadTextReplacesPriorEntries"
+
+probe "shutdown leaves event subscriptions active" \
+      src/addon_core.cpp \
+      "        if (sub_spawned_ > 0) api_.Unsubscribe(sub_spawned_);" \
+      "        ;" \
+      "Shutdown_UnsubscribesEventsAndResetsHandles"
+
+probe "teardown leaves global handle slots allocated" \
+      src/addon_core.cpp \
+      "        restoration_->services().vehicle->ResetHandles();" \
+      "        ;" \
+      "Shutdown_UnsubscribesEventsAndResetsHandles"
+
+probe "store reads position of a recycled handle" \
+      src/features/garage.cpp \
+      "    if (!v->IsVehicleAliveWithModel(active_out_handle_, record->model_id)) {" \
+      "    if (false) {" \
+      "Garage_StoreRefusesARecycledHandleWithoutTouchingTheEntity"
+
+probe "destruction touches the entity behind a stale handle" \
+      src/features/garage.cpp \
+      "        v->ReleaseHandleSlot(released);" \
+      "        v->MarkNoLongerNeeded(released);" \
+      "Garage_147_DestructionOpensAClaimAndPayingItRestoresTheCar"
+
+probe "save current accepts a model absent from the table" \
+      src/features/garage.cpp \
+      "    if (!ModelKnown(*catalog, model)) {" \
+      "    if (false) {" \
+      "Garage_SaveCurrentVehicleValidatesTheModelToken"
+
+probe "save current allows duplicate models" \
+      src/features/garage.cpp \
+      "        if (EqualsIgnoreCase(records_[i].model_id, model)) {" \
+      "        if (false) {" \
+      "Garage_SaveCurrentVehicleValidatesTheModelToken"
+
+probe "max wanted level stays unwired" \
+      src/game/vicehook_game.cpp \
+      "        PLAYER::SET_MAX_WANTED_LEVEL(max_level);" \
+      "        ;" \
+      "Wanted_AdapterWiresSetMaxWantedLevel"
+
+probe "HandleTable ReleaseAll leaves live slots" \
+      src/game/handle_table.h \
+      "    void ReleaseAll() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (Slot& slot : slots_) {
+            slot.id = 0;
+            slot.entity = Entity{};
+        }
+    }" \
+      "    void ReleaseAll() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (Slot& slot : slots_) {
+            slot.entity = Entity{};
+        }
+    }" \
+      "HandleTable_ReleaseAllClearsEverySlot"
 
 # The theme is a data file the host reads, so the branding contract test is the
 # only guard. These two prove it notices a pack that would install looking like

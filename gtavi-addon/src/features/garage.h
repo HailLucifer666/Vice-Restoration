@@ -75,6 +75,9 @@ enum class OpStatus : int {
     LocationDataMissing = 20,
     // A worker is already loading/spawning a car or a staged result is in flight.
     DeliveryInProgress = 21,
+    // The tracked vehicle handle no longer names the stored model (dead or
+    // recycled); the caller must not read its position or commit a store.
+    VehicleGone = 22,
 };
 
 struct OpResult {

@@ -84,6 +84,16 @@ public:
         return used;
     }
 
+    // Teardown/re-init: drop every slot but keep next_id_ monotonic so an id
+    // from a previous session can never alias a newly allocated slot.
+    void ReleaseAll() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (Slot& slot : slots_) {
+            slot.id = 0;
+            slot.entity = Entity{};
+        }
+    }
+
 private:
     int FindLocked(const Entity& entity) const {
         if (!entity.valid()) return 0;

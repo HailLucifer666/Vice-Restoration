@@ -29,14 +29,17 @@ int32_t Instance::Info(KeroseneAddonInfoV1* out) const {
 }
 
 int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services) {
-    api_ = kerosene::Api(api);
-    if (!api_.usable()) {
+    const kerosene::Api next(api);
+    if (!next.usable()) {
         // Nothing can be reported through Kerosene here: the table is unusable.
         // Kerosene itself logs "kerosene_addon_init returned N".
         return KEROSENE_UNSUPPORTED_ABI;
     }
 
+    // TearDown must use the OLD api_ to unsubscribe any subscriptions from a
+    // previous init, so assign the new table only after it returns.
     TearDown();
+    api_ = next;
 
     restoration_ = new (restoration_storage_) features::Restoration(services);
 
@@ -135,12 +138,25 @@ int Instance::subscription_count() const {
 
 void Instance::TearDown() {
     tick_registered_ = false;
-    // Cancel queued delivery work before the Restoration it was prepared against
-    // disappears; the worker holds only its own task copy from here on.
-    deliveries_.Detach();
+
+    // Kerosene keeps delivering events to handles left alive, so a re-init or
+    // shutdown must unsubscribe through the table that issued them.
+    if (api_.usable() && api_.has_events()) {
+        if (sub_spawned_ > 0) api_.Unsubscribe(sub_spawned_);
+        if (sub_teleported_ > 0) api_.Unsubscribe(sub_teleported_);
+        if (sub_effects_off_ > 0) api_.Unsubscribe(sub_effects_off_);
+    }
     sub_spawned_ = 0;
     sub_teleported_ = 0;
     sub_effects_off_ = 0;
+
+    // Cancel queued delivery work before the Restoration it was prepared against
+    // disappears; the worker holds only its own task copy from here on.
+    deliveries_.Detach();
+    if (restoration_ != nullptr && restoration_->services().vehicle != nullptr) {
+        // Global handle slots belong to this session; a re-init starts empty.
+        restoration_->services().vehicle->ResetHandles();
+    }
     handles_ = {};
     page_ = {};
 
@@ -148,6 +164,7 @@ void Instance::TearDown() {
         restoration_->~Restoration();
         restoration_ = nullptr;
     }
+    api_ = kerosene::Api(nullptr);
 }
 
 // ---- Kerosene callbacks (UI fiber: return immediately) ---------------------
