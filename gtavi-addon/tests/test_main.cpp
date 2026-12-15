@@ -395,6 +395,13 @@ TEST(Branding_ThemeReferencesExist) {
         CHECK(std::memcmp(signature, png, sizeof png) == 0);
         CHECK(fs::file_size(image) > 1000u);
     }
+
+    // Kerosene 0.10.2 reads theme_file, then forces Christmas when
+    // holiday_2026 is absent. The installer must write the flag too or a fresh
+    // install shows the stock Kerosene banner and palette.
+    const std::string installer = ReadWholeFile(std::string(GTAVI_SOURCE_DIR) +
+                                                "\\branding\\install-branding.ps1");
+    CHECK(installer.find("holiday_2026=1") != std::string::npos);
 }
 
 // ---- start-up --------------------------------------------------------------

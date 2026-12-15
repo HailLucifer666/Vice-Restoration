@@ -250,7 +250,7 @@ All 13 audit findings were addressed in one commit per slice:
 
 Evidence on the final tree:
 
-- `cmake\test.bat`: **198/198 tests passed (2472 checks)**.
+- `cmake\test.bat`: **198/198 tests passed (2473 checks)**.
 - `sh cmake/mutation-probe.sh`: **probes caught: 89, missed: 0**, final suite green.
 - `cmake\deploy.bat --self-test`: **PASS** (backup failure, apostrophe path, rollback verification and all prior cases).
 - Release ASI: `build\dist\GTAVI-Restoration.asi`, 358,400 bytes, SHA-256
@@ -266,4 +266,17 @@ Evidence on the final tree:
 from this branch. The `observed:1`–`observed:6` lines above stay empty until
 the operator installs and runs the game. No merge, tag, or push has been done;
 each needs the operator's explicit click.
+
+### Live theme finding — 2026-12-16
+
+The first Vodka play session loaded the new addon cleanly, but the F4 menu
+showed Kerosene's own banner and palette. Root cause in Kerosene 0.10.2
+(`src/settings.cpp:60`): after resolving `theme_file`, it forces the built-in
+Christmas accent whenever `holiday_2026` is absent, and a hand-installed
+`settings.ini` had no such key. Kerosene only writes `holiday_2026=1` when its
+own settings are saved. Fixed in `branding\install-branding.ps1`, both installed
+`settings.ini` files now carry `holiday_2026=1`, and
+`Branding_ThemeReferencesExist` pins the installer line. `cmake\test.bat`:
+198/198 (2473 checks). The next launch should log `theme: Vice Neon
+(vice_neon.ini) applied` when the menu opens.
 

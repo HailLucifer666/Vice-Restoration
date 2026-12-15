@@ -35,8 +35,14 @@ powershell -ExecutionPolicy Bypass -File branding\install-branding.ps1 "F:\GTA V
 
 It copies `vice_neon.ini` and `vice_neon\` into `Kerosene\themes\`, hash-verifies
 every copy, backs up any previous pack under `themes\branding-backup-<stamp>\`,
-then writes `theme_file = vice_neon.ini` into `Kerosene\settings.ini` (previous
-file kept as `settings.ini.bak`).
+then writes `theme_file = vice_neon.ini` and `holiday_2026=1` into
+`Kerosene\settings.ini` (previous file kept as `settings.ini.bak`).
+
+`holiday_2026=1` is required on Kerosene 0.10.2: its settings loader forces the
+built-in Christmas accent when that key is absent, *after* reading
+`theme_file`, so a fresh install silently falls back to Kerosene's own banner
+and palette. Kerosene writes that key when its own settings are saved; the
+installer now writes it up front.
 
 The addon page itself is named by the ASI (`src/addon_core.cpp` `kName` and
 `src/kerosene/pages.h` `kPageTitle`), both **Vice Restoration**; no theme can

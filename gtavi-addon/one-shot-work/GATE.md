@@ -11,7 +11,7 @@ two-launch acceptance has not been run.**
 |---|---|---|---|
 | G1 | Deliverable files exist | PASS | `src/kerosene/delivery.{h,cpp}`, `src/addon_core.cpp`, `src/features/garage.cpp`, `src/features/wallet.cpp`, `src/features/blackjack.cpp`, `src/features/stocks.cpp`, `src/data/*`, `src/game/*`, `cmake/deploy.bat`, tests; ASI = 358,400 bytes |
 | G2 | Release build succeeds | PASS | `cmake\build.bat` → `build\dist\GTAVI-Restoration.asi` |
-| G3 | Headless test suite | PASS | `cmake\test.bat` → **198/198 tests passed (2472 checks)** |
+| G3 | Headless test suite | PASS | `cmake\test.bat` → **198/198 tests passed (2473 checks)** |
 | G4 | Mutation probes | PASS | `sh cmake/mutation-probe.sh` → **probes caught: 89, missed: 0**, final suite green |
 | G5 | Deploy self-test | PASS | `cmake\deploy.bat --self-test` exit 0: sentinel kept, repeat ok, tamper caught, wrong root, half root, backup failure, apostrophe path, rollback verification, missing input refused |
 | G6 | Exports | PASS | `dumpbin -exports`: exactly `kerosene_addon_info`, `kerosene_addon_init`, `kerosene_addon_shutdown` |
@@ -46,11 +46,17 @@ build identity. Exports and dependents were read from this built file.
 | 9 | Build/native safety, stack buffers, parser bounds | Fixed: pinned 1.0.2.1 build gate and no-services refusal; `nativeExists`/null-result guard; heap buffers for all three loaders; strict file/line/category bounds; 47-byte token cap; tests/probes |
 | 10 | Dealer natural rule + `SetMaxWantedLevel` no-op | Fixed: `ResolveOutcome` resolves naturals before totals; adapter calls `PLAYER::SET_MAX_WANTED_LEVEL`; tests |
 | 11 | Save Current accepts unknown/duplicate models | Fixed: requires `ModelKnown`; rejects duplicate models; menu copy no longer says Clone; tests |
-| 12 | Tests give false confidence and docs disagree | Fixed: queued-job fake, active-subscription/handle counters, real integration/re-init tests; README/contract/PROGRESS/GATE now agree at 198/2472/89 |
+| 12 | Tests give false confidence and docs disagree | Fixed: queued-job fake, active-subscription/handle counters, real integration/re-init tests; README/contract/PROGRESS/GATE now agree at 198/2473/89 |
 | 13 | Deploy rollback can lose old payload; quoting | Fixed: back up before touching destination, fail closed on backup errors, environment-passed PowerShell paths, per-file rollback hash verification; self-tests for blocked backup, apostrophe path, rollback |
 
 ## Not covered / remaining
 
+- **Live finding, fixed 2026-12-16:** Kerosene 0.10.2 forces its built-in
+  Christmas accent whenever `holiday_2026` is absent from `settings.ini`, after
+  it reads `theme_file`; the first live launch therefore showed Kerosene's own
+  banner/palette. `branding\install-branding.ps1` now writes `holiday_2026=1`
+  alongside `theme_file`, the flag is set in both Vodka and Larp installs, and
+  `Branding_ThemeReferencesExist` pins the installer line.
 - Live game behaviour: `WaitForModel`/`spawnVehicle`, road-node heading, handle
   recycling across deaths, Kerosene worker stack and job cancellation remain
   live facts. The two-launch acceptance is the instrument.

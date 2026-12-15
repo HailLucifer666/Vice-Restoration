@@ -80,17 +80,23 @@ Write-Host "installed: $destAssets ($($assets.Count) PNGs, all hash-verified)"
 Copy-Item -LiteralPath $settings -Destination "$settings.bak" -Force
 $lines = [System.IO.File]::ReadAllLines($settings)
 $found = $false
+$holiday = $false
 for ($i = 0; $i -lt $lines.Length; $i++) {
     if ($lines[$i] -match '^\s*theme_file\s*=') {
         $lines[$i] = 'theme_file = vice_neon.ini'
         $found = $true
     }
+    if ($lines[$i] -match '^\s*holiday_2026\s*=') {
+        $lines[$i] = 'holiday_2026=1'
+        $holiday = $true
+    }
 }
-if (-not $found) {
-    $lines = $lines + 'theme_file = vice_neon.ini'
-}
+if (-not $found) { $lines = $lines + 'theme_file = vice_neon.ini' }
+# Kerosene 0.10.2 forces its Christmas accent when this key is absent, AFTER
+# reading theme_file. Without it every fresh install falls back to stock.
+if (-not $holiday) { $lines = $lines + 'holiday_2026=1' }
 [System.IO.File]::WriteAllLines($settings, $lines)
-Write-Host "settings.ini: theme_file = vice_neon.ini (backup: $settings.bak)"
+Write-Host "settings.ini: theme_file = vice_neon.ini, holiday_2026=1 (backup: $settings.bak)"
 
 Write-Host ""
 Write-Host "Next launch should open already branded. If it does not, pick it once:"
