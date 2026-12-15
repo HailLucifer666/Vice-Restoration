@@ -135,6 +135,9 @@ public:
     static constexpr int kMaxRecords = 64;
     static constexpr int kMaxGarages = 8;
     static constexpr int kMaxListings = 64;
+    // One token rule for every stored model field: a 48-byte record can hold 47
+    // characters plus NUL. Saving 64 characters used to truncate silently.
+    static constexpr std::size_t kMaxModelToken = sizeof(Record::model_id) - 1;
     // Must equal data::kMaxSlots: a CSV row the parser accepts and this refuses
     // would register nothing and blame the row.
     static constexpr int kMaxGarageSlots = 20;

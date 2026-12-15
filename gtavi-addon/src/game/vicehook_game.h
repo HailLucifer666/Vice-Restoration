@@ -18,6 +18,12 @@
 
 namespace gta6::game {
 
+// The SDK headers and raw native ids are pinned to this PE timestamp
+// (Xbox Series build 1.0.2.1). A different build may move native ids, so the
+// adapter refuses to wire game services when the host reports another build.
+inline constexpr std::uint32_t kPinnedGameBuild = 1794606036u;
+inline bool IsSupportedGameBuild(std::uint32_t build) { return build == kPinnedGameBuild; }
+
 struct HostInfo {
     std::uint32_t hook_version = 0;  // 0xMMmmpp, from ViceHook
     std::uint32_t game_build = 0;    // the game's PE timestamp ViceHook reports

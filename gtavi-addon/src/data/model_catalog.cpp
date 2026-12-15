@@ -2,6 +2,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 
 namespace gta6::data {
 namespace {
@@ -181,15 +183,22 @@ int ModelCatalog::LoadFile(const char* path, int* skipped) {
     FILE* f = std::fopen(path, "rb");
     if (f == nullptr) return 0;
 
-    char buffer[kMaxFileBytes + 1] = {};
-    const std::size_t n = std::fread(buffer, 1, kMaxFileBytes, f);
+    // Heap, not the init fiber stack: this is up to 512 KiB and the fiber stack
+    // is shared with Kerosene's own work. Read one byte past the cap to tell an
+    // oversized file from a complete one instead of parsing a prefix.
+    std::unique_ptr<char[]> buffer(new (std::nothrow) char[kMaxFileBytes + 1]);
+    if (!buffer) {
+        std::fclose(f);
+        return 0;
+    }
+    const std::size_t n = std::fread(buffer.get(), 1, kMaxFileBytes + 1, f);
     const bool failed = std::ferror(f) != 0;
     std::fclose(f);
-    if (failed) return 0;
+    if (failed || n > kMaxFileBytes) return 0;
     buffer[n] = '\0';
 
     // UTF-8 BOM: Kerosene's files do not carry one today, an editor could add it.
-    const char* text = buffer;
+    const char* text = buffer.get();
     if (n >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
         static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
         text += 3;
@@ -214,7 +223,17 @@ int ModelCatalog::LoadText(const char* text, int* skipped) {
 
         char raw[256];
         const std::size_t line_len = static_cast<std::size_t>(end - line);
-        CopyTruncated(raw, sizeof raw, line, line_len);
+        // A line that does not fit is rejected whole. The bounded copy keeps a
+        // future guard mistake from corrupting the stack; the rejection above is
+        // what prevents a damaged line becoming a valid model from its prefix.
+        if (line_len >= sizeof raw) {
+            ++ignored;
+            line = *end == '\n' ? end + 1 : end;
+            continue;
+        }
+        const std::size_t copy_len = line_len < sizeof raw - 1 ? line_len : sizeof raw - 1;
+        std::memcpy(raw, line, copy_len);
+        raw[copy_len] = '\0';
 
         char* trimmed = Trim(raw);
         if (*trimmed == '\0' || *trimmed == '#') {
@@ -242,6 +261,12 @@ int ModelCatalog::LoadText(const char* text, int* skipped) {
 
         const std::size_t name_len = std::strlen(name);
         if (name_len == 0 || name_len > sizeof(ports::ModelEntry::name) - 1) {
+            ++ignored;
+            line = *end == '\n' ? end + 1 : end;
+            continue;
+        }
+        const std::size_t category_len = std::strlen(category);
+        if (category_len >= sizeof(ports::ModelEntry::category)) {
             ++ignored;
             line = *end == '\n' ? end + 1 : end;
             continue;
@@ -279,8 +304,7 @@ int ModelCatalog::LoadText(const char* text, int* skipped) {
         }
 
         ports::ModelEntry& entry = entries_[count_++];
-        CopyTruncated(entry.category, sizeof entry.category, category,
-                      std::strlen(category));
+        CopyTruncated(entry.category, sizeof entry.category, category, category_len);
         if (entry.category[0] == '\0') {
             CopyTruncated(entry.category, sizeof entry.category, "Other", 5);
         }

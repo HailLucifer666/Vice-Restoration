@@ -30,6 +30,7 @@
 #include "game/handle_table.h"
 #include "game/native_gaps.h"
 #include "game/road_probe.h"
+#include "game/vicehook_game.h"
 #include "kerosene/pages.h"
 #include "kerosene/persistence.h"
 #include "wiring.h"
@@ -4131,6 +4132,82 @@ TEST(Catalog_MissingFileClearsPriorEntries) {
     CHECK_EQ(catalog.LoadFile("Z:\\no-such-folder\\vehicles.txt"), 0);
     CHECK(!catalog.Ready());
     CHECK_EQ(catalog.Count(), 0);
+}
+
+TEST(Catalog_LongLineIsRejectedNotTruncated) {
+    gta6::data::ModelCatalog catalog;
+    int skipped = 0;
+    const std::string line =
+        "Sports|sultan|0x0123456789ABCDEF|" + std::string(300, 'x') + "\n";
+    CHECK_EQ(catalog.LoadText(line.c_str(), &skipped), 0);
+    CHECK_EQ(skipped, 1);
+    CHECK(catalog.Find("sultan") == nullptr);
+}
+
+TEST(Catalog_CategoryLongerThanFieldIsRejected) {
+    gta6::data::ModelCatalog catalog;
+    int skipped = 0;
+    const std::string line = std::string(24, 'a') + "|sultan\n";
+    CHECK_EQ(catalog.LoadText(line.c_str(), &skipped), 0);
+    CHECK_EQ(skipped, 1);
+    CHECK(catalog.Find("sultan") == nullptr);
+}
+
+TEST(Catalog_OversizedFileIsRejected) {
+    namespace fs = std::filesystem;
+    const std::string root = FreshScratch("catalog_too_big");
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    const std::string path = root + "\\vehicles.txt";
+    {
+        std::ofstream out(path, std::ios::binary);
+        const std::string line = "Sports|sultan\n";
+        while (out.tellp() < 600 * 1024) out.write(line.data(), line.size());
+    }
+    gta6::data::ModelCatalog catalog;
+    CHECK_EQ(catalog.LoadFile(path.c_str()), 0);
+    CHECK(!catalog.Ready());
+    fs::remove_all(root, ec);
+}
+
+TEST(Garage_ModelTokenLongerThanStoredFieldIsRejected) {
+    Rig rig;
+    gta6::features::GarageLedger ledger(rig.world.services);
+    const std::string too_long(60, 'a');
+    CHECK(!ledger.RegisterVehicleModel(too_long.c_str(), "Long Name", 100,
+                                       gta6::features::Category::Standard));
+}
+
+TEST(Host_ReadHostInfoValidatesPinnedBuild) {
+    CHECK(gta6::game::IsSupportedGameBuild(gta6::game::kPinnedGameBuild));
+    CHECK(!gta6::game::IsSupportedGameBuild(gta6::game::kPinnedGameBuild + 1));
+    const std::string header = ReadWholeFile(std::string(GTAVI_SOURCE_DIR) +
+                                             "\\src\\game\\vicehook_game.h");
+    const std::string src = ReadWholeFile(std::string(GTAVI_SOURCE_DIR) +
+                                          "\\src\\game\\vicehook_game.cpp");
+    CHECK(header.find("kPinnedGameBuild") != std::string::npos);
+    CHECK(src.find("g_host.hook_version != 0 && IsSupportedGameBuild(g_host.game_build)") !=
+          std::string::npos);
+    CHECK(src.find("unsupported game build") != std::string::npos);
+}
+
+TEST(NativeInvokeGuardsMissingNativeAndNullResult) {
+    const std::string src = ReadWholeFile(std::string(GTAVI_SOURCE_DIR) +
+                                          "\\third_party\\vicehook\\inc\\nativecaller.h");
+    CHECK(!src.empty());
+    CHECK(src.find("nativeExists(id)") != std::string::npos);
+    CHECK(src.find("ret == nullptr") != std::string::npos);
+}
+
+TEST(InitBuffersAreHeapAllocatedNotOnTheFiberStack) {
+    const char* files[] = {"\\src\\data\\model_catalog.cpp", "\\src\\data\\leonida_data.cpp",
+                           "\\src\\data\\vehicle_catalogue.cpp"};
+    for (const char* relative : files) {
+        const std::string src = ReadWholeFile(std::string(GTAVI_SOURCE_DIR) + relative);
+        CHECK(!src.empty());
+        CHECK(src.find("char buffer[kMaxFileBytes") == std::string::npos);
+        CHECK(src.find("std::unique_ptr<char[]>") != std::string::npos);
+    }
 }
 
 // ---- entry point -----------------------------------------------------------

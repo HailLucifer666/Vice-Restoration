@@ -51,7 +51,7 @@ void NormalizeModelToken(const ports::IModelCatalog* catalog, const char* in, ch
 bool IsValidModelToken(const char* model) {
     if (model == nullptr) return false;
     const std::size_t n = std::strlen(model);
-    if (n == 0 || n > 64) return false;
+    if (n == 0 || n > GarageLedger::kMaxModelToken) return false;
     for (std::size_t i = 0; i < n; ++i) {
         const char c = model[i];
         const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||

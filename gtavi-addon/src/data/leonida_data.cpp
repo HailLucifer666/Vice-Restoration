@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 
 namespace gta6::data {
 namespace {
@@ -281,8 +283,15 @@ int LeonidaData::LoadFile(const char* path) {
         return 0;
     }
 
-    char buffer[kMaxFileBytes + 1];
-    const std::size_t n = std::fread(buffer, 1, kMaxFileBytes + 1, f);
+    // Heap rather than the init fiber stack: the CSV can be up to 64 KiB and the
+    // fiber stack is shared with Kerosene.
+    std::unique_ptr<char[]> buffer(new (std::nothrow) char[kMaxFileBytes + 1]);
+    if (!buffer) {
+        std::fclose(f);
+        SetError(path, 0, "out of memory reading file");
+        return 0;
+    }
+    const std::size_t n = std::fread(buffer.get(), 1, kMaxFileBytes + 1, f);
     const bool failed = std::ferror(f) != 0;
     std::fclose(f);
     if (failed) {
@@ -295,7 +304,7 @@ int LeonidaData::LoadFile(const char* path) {
     }
     buffer[n] = '\0';
 
-    const int loaded = LoadText(buffer);
+    const int loaded = LoadText(buffer.get());
     if (!valid_) {
         // LoadText reports against "<data>"; put the real path back in.
         char detail[160];

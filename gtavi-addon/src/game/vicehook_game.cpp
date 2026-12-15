@@ -586,15 +586,23 @@ HostInfo ReadHostInfo() {
 
     g_host.hook_version = getHookVersion();
     g_host.game_build = getGameVersion();
-    g_host.available = g_host.hook_version != 0;
+    g_host.available =
+        g_host.hook_version != 0 && IsSupportedGameBuild(g_host.game_build);
 
     const std::uint32_t v = g_host.hook_version;
     std::snprintf(g_hook_text, sizeof g_hook_text, "%u.%u.%u", (v >> 16) & 0xFFu, (v >> 8) & 0xFFu,
                   v & 0xFFu);
 
     char line[192];
-    std::snprintf(line, sizeof line, "restoration: ViceHook %s, game build %u, %d/%d native gaps",
-                  g_hook_text, g_host.game_build, g_gaps.Missing(), NativeGaps::kTotal);
+    if (!IsSupportedGameBuild(g_host.game_build)) {
+        std::snprintf(line, sizeof line,
+                      "restoration: unsupported game build %u (pinned 1.0.2.1 is %u); game services "
+                      "disabled",
+                      g_host.game_build, kPinnedGameBuild);
+    } else {
+        std::snprintf(line, sizeof line, "restoration: ViceHook %s, game build %u, %d/%d native gaps",
+                      g_hook_text, g_host.game_build, g_gaps.Missing(), NativeGaps::kTotal);
+    }
     logLine(line);
 
     return g_host;
@@ -607,7 +615,12 @@ void SetNotifyBridge(ports::INotify* notify) { g_notify = notify; }
 void SetModelCatalog(const ports::IModelCatalog* catalog) { g_catalog = catalog; }
 
 ports::Services InstallViceHookServices() {
-    ReadHostInfo();
+    const HostInfo host = ReadHostInfo();
+    if (!host.available) {
+        // Refuse to expose native-backed ports on an unpinned or unhooked host;
+        // install no game services rather than guessing native ids.
+        return ports::Services{};
+    }
 
     ports::Services s;
     s.player = &g_player;

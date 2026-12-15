@@ -583,6 +583,54 @@ probe "HandleTable ReleaseAll leaves live slots" \
     }" \
       "HandleTable_ReleaseAllClearsEverySlot"
 
+probe "catalog truncates a long line and accepts its prefix" \
+      src/data/model_catalog.cpp \
+      "        if (line_len >= sizeof raw) {" \
+      "        if (false) {" \
+      "Catalog_LongLineIsRejectedNotTruncated"
+
+probe "catalog accepts an oversized category field" \
+      src/data/model_catalog.cpp \
+      "        if (category_len >= sizeof(ports::ModelEntry::category)) {" \
+      "        if (false) {" \
+      "Catalog_CategoryLongerThanFieldIsRejected"
+
+probe "catalog reads only the file cap and ignores the rest" \
+      src/data/model_catalog.cpp \
+      "    const std::size_t n = std::fread(buffer.get(), 1, kMaxFileBytes + 1, f);" \
+      "    const std::size_t n = std::fread(buffer.get(), 1, kMaxFileBytes, f);" \
+      "Catalog_OversizedFileIsRejected"
+
+probe "garage accepts a token longer than its stored field" \
+      src/features/garage.cpp \
+      "    if (n == 0 || n > GarageLedger::kMaxModelToken) return false;" \
+      "    if (n == 0 || n > 64) return false;" \
+      "Garage_ModelTokenLongerThanStoredFieldIsRejected"
+
+probe "pinned build check accepts any build" \
+      src/game/vicehook_game.h \
+      "inline bool IsSupportedGameBuild(std::uint32_t build) { return build == kPinnedGameBuild; }" \
+      "inline bool IsSupportedGameBuild(std::uint32_t build) { return true; }" \
+      "Host_ReadHostInfoValidatesPinnedBuild"
+
+probe "host availability ignores the pinned build" \
+      src/game/vicehook_game.cpp \
+      "        g_host.hook_version != 0 && IsSupportedGameBuild(g_host.game_build);" \
+      "        g_host.hook_version != 0;" \
+      "Host_ReadHostInfoValidatesPinnedBuild"
+
+probe "native invoke skips nativeExists" \
+      third_party/vicehook/inc/nativecaller.h \
+      "    if (nativeExists(id) == 0) {" \
+      "    if (false) {" \
+      "NativeInvokeGuardsMissingNativeAndNullResult"
+
+probe "native invoke dereferences a null result" \
+      third_party/vicehook/inc/nativecaller.h \
+      "        if (ret == nullptr) return R{};" \
+      "        ;" \
+      "NativeInvokeGuardsMissingNativeAndNullResult"
+
 # The theme is a data file the host reads, so the branding contract test is the
 # only guard. These two prove it notices a pack that would install looking like
 # stock Kerosene.
