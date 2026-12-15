@@ -79,10 +79,12 @@ struct Economy final : gta6::ports::IEconomyService {
         cash -= amount;
         return true;
     }
-    void Credit(int amount, const char*) override {
+    gta6::ports::CreditResult Credit(int amount, const char*) override {
         ++credit_calls;
-        if (fail_credit) return;
+        if (fail_credit) return gta6::ports::CreditResult::WalletWriteFailed;
+        if (amount <= 0) return gta6::ports::CreditResult::Refused;
         cash += amount;
+        return gta6::ports::CreditResult::Credited;
     }
     bool IsCorrupt() const override { return corrupt; }
     gta6::ports::RefundResult Refund(int amount, const char*) override {
@@ -3848,6 +3850,163 @@ TEST(Money_BribeWithUnwritableWalletIsNotInsufficientFunds) {
     auto& wanted = rig.node().wanted();
     CHECK(!wanted.TryPayNSprayBribe());
     CHECK(std::strstr(wanted.last_message(), "could not be saved") != nullptr);
+}
+
+TEST(Wallet_LifetimeTotalsNeverOutgrowTheParserCeiling) {
+    // A long-lived wallet whose balance stays under the ceiling can still earn
+    // or spend more than 100,000,000 over many transactions. The writer must
+    // never produce a file the parser rejects on the next launch.
+    fake::Persistence store;
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    for (int i = 0; i < 10; ++i) CHECK(wallet.Credit(10000000, "cycle") ==
+                                       gta6::ports::CreditResult::Credited);
+    CHECK_EQ(wallet.Balance(), 100000000);
+    CHECK(wallet.TrySpend(1, "cycle"));
+    CHECK_EQ(wallet.Balance(), 99999999);
+    CHECK(wallet.Credit(1, "cycle") == gta6::ports::CreditResult::Credited);
+
+    gta6::features::Wallet reloaded;
+    reloaded.SetPersistence(&store);
+    CHECK(reloaded.Load());
+    CHECK_EQ(reloaded.Balance(), 100000000);
+    CHECK(reloaded.TotalEarned() <= gta6::ports::IEconomyService::kMaxBalance);
+    CHECK(reloaded.TotalSpent() <= gta6::ports::IEconomyService::kMaxBalance);
+
+    // Same invariant through the spend counter, which can also exceed the
+    // ceiling while the live balance is zero.
+    fake::Persistence spend_store;
+    gta6::features::Wallet spender;
+    spender.SetPersistence(&spend_store);
+    CHECK(spender.SetBalance(100000000));
+    CHECK(spender.TrySpend(100000000, "cycle"));
+    CHECK(spender.SetBalance(100000000));
+    CHECK(spender.TrySpend(100000000, "cycle"));
+
+    gta6::features::Wallet spend_reloaded;
+    spend_reloaded.SetPersistence(&spend_store);
+    CHECK(spend_reloaded.Load());
+    CHECK_EQ(spend_reloaded.Balance(), 0);
+    CHECK(spend_reloaded.TotalSpent() <= gta6::ports::IEconomyService::kMaxBalance);
+}
+
+TEST(Stocks_SellCreditFailureKeepsSharesAndSaysSo) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    auto& st = rig.node().stocks();
+    const int price = st.PriceAt(0);
+    CHECK(st.Buy(st.SymbolAt(0), 10).ok());
+    rig.economy.fail_credit = true;
+
+    const auto sell = st.Sell(st.SymbolAt(0), 10);
+    CHECK_EQ(sell.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK(std::strstr(sell.message, "could not") != nullptr);
+    CHECK_EQ(st.HoldingsAt(0), 10);
+    CHECK_EQ(rig.economy.cash, 10000 - price * 10);
+
+    rig.economy.fail_credit = false;
+    const auto retry = st.Sell(st.SymbolAt(0), 10);
+    CHECK(retry.ok());
+    CHECK_EQ(st.HoldingsAt(0), 0);
+    CHECK_EQ(rig.economy.cash, 10000);
+}
+
+TEST(Blackjack_CreditFailureKeepsHandUnsettledAndCanRetry) {
+    Rig rig;
+    rig.economy.cash = 1000;
+    auto& bj = rig.node().blackjack();
+    bj.ForceNextCard(1, gta6::features::Suit::Spades);
+    bj.ForceNextCard(10, gta6::features::Suit::Clubs);
+    bj.ForceNextCard(13, gta6::features::Suit::Hearts);
+    bj.ForceNextCard(9, gta6::features::Suit::Diamonds);
+    rig.economy.fail_credit = true;
+
+    CHECK(bj.Deal(100));
+    CHECK_EQ(rig.economy.cash, 900);  // stake still held, no false win
+    CHECK_EQ(bj.outcome(), gta6::features::Outcome::None);
+    CHECK(bj.status() != gta6::features::HandStatus::Settled);
+    CHECK(std::strstr(bj.last_message(), "could not") != nullptr);
+
+    rig.economy.fail_credit = false;
+    CHECK(bj.Stand());
+    CHECK_EQ(bj.outcome(), gta6::features::Outcome::PlayerBlackjack);
+    CHECK_EQ(rig.economy.cash, 1150);
+}
+
+TEST(Intent_RefundCleanupFailureMarksTerminalAndNeverMints) {
+    LedgerRig rig;
+    CHECK(rig.wallet.TrySpend(30000, "BuyGarage"));
+    rig.store.files[gta6::features::GarageLedger::kIntentFileName] =
+        "PURCHASE_SCHEMA=1\nSTATE=DEBITED\nOP=GARAGE\nITEM=garage.port_gellhorn\n"
+        "GARAGE=\nSLOT=-1\nPRICE=30000\n";
+    rig.store.fail_remove = true;
+
+    auto first = rig.MakeLedger();
+    CHECK_EQ(first->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    const auto intent = rig.store.files.find(gta6::features::GarageLedger::kIntentFileName);
+    CHECK(intent != rig.store.files.end());
+    if (intent != rig.store.files.end()) {
+        CHECK(intent->second.find("STATE=REFUNDED") != std::string::npos);
+    }
+
+    // A second launch must not refund the same DEBITED record again.
+    auto second = rig.MakeLedger();
+    CHECK_EQ(second->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+
+    rig.store.fail_remove = false;
+    auto third = rig.MakeLedger();
+    CHECK_EQ(third->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
+          rig.store.files.end());
+}
+
+TEST(Garage_FailedSaveRefundCleanupFailureMarksTerminalAndNeverMints) {
+    LedgerRig rig;
+    rig.store.fail_write_name = gta6::features::GarageLedger::kFileName;
+    rig.store.fail_remove = true;
+
+    const auto result = rig.garage->TryBuyGarage("garage.port_gellhorn");
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    const auto intent = rig.store.files.find(gta6::features::GarageLedger::kIntentFileName);
+    CHECK(intent != rig.store.files.end());
+    if (intent != rig.store.files.end()) {
+        CHECK(intent->second.find("STATE=REFUNDED") != std::string::npos);
+    }
+
+    rig.store.fail_write_name.clear();
+    rig.store.fail_remove = false;
+    auto next = rig.MakeLedger();
+    CHECK_EQ(next->LoadState(), gta6::features::LoadOutcome::Fresh);
+    CHECK_EQ(rig.wallet.Balance(), 1000000);
+    CHECK(rig.store.files.find(gta6::features::GarageLedger::kIntentFileName) ==
+          rig.store.files.end());
+}
+
+TEST(Money_ClaimRefundFailureBlocksFurtherBuying) {
+    Rig rig;
+    rig.economy.cash = 1000000;
+    CHECK(rig.node().garage().TryBuyGarage("garage.port_gellhorn").ok());
+    CHECK(rig.node().garage().TryBuyVehicle("sultan").ok());
+    CHECK(rig.node().garage().TryCallPersonalVehicle().ok());
+    rig.world.vehicle.alive = false;
+    rig.node().garage().SlowTick(1000);
+    CHECK_EQ(rig.node().garage().DestroyedCount(), 1);
+
+    rig.world.persistence.fail_write_name = gta6::features::GarageLedger::kFileName;
+    rig.economy.fail_refund = true;
+    const auto result = rig.node().garage().TryPayInsuranceClaim();
+    CHECK_EQ(result.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(rig.node().garage().PurchasesBlocked());
+
+    rig.world.persistence.fail_write_name.clear();
+    rig.economy.fail_refund = false;
+    const auto blocked = rig.node().garage().TryBuyGarage("garage.grassrivers");
+    CHECK_EQ(blocked.status, gta6::features::OpStatus::PersistenceFailed);
+    CHECK(std::strstr(blocked.message, "blocked") != nullptr);
 }
 
 // ---- entry point -----------------------------------------------------------

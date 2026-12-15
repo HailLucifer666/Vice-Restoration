@@ -353,16 +353,16 @@ void TopUp(void* user, int amount) {
 
     ports::IEconomyService* economy = r->services().economy;
     const int before = economy->Cash();
-    economy->Credit(amount, "WalletTopUp");
+    const ports::CreditResult credit = economy->Credit(amount, "WalletTopUp");
     const int after = economy->Cash();
 
     char text[128];
-    if (after == before) {
-        // Credit is silent on failure by design; surface the actual cause.
+    if (credit != ports::CreditResult::Credited) {
         const char* reason = "wallet could not be saved";
         if (economy->IsCorrupt()) {
             reason = "wallet is corrupt";
-        } else if (before > ports::IEconomyService::kMaxBalance - amount) {
+        } else if (credit == ports::CreditResult::Refused &&
+                   before > ports::IEconomyService::kMaxBalance - amount) {
             reason = "the wallet would exceed its limit";
         }
         std::snprintf(text, sizeof text, "Top-up failed: %s.", reason);

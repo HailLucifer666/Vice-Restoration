@@ -93,6 +93,9 @@ private:
     int rounds_ = 0;
     HandStatus status_ = HandStatus::Settled;
     Outcome outcome_ = Outcome::None;
+    // A winning/push settlement whose credit failed stays pending: the stake is
+    // still held, the hand cannot be hit/doubled, and Stand retries the credit.
+    bool settlement_pending_ = false;
     char last_message_[160] = {};
 };
 

@@ -154,6 +154,7 @@ struct IWeaponService {
 // Refund is separate from Credit on purpose: Credit is income and moves
 // TotalEarned, a refund reverses a debit and must not.
 enum class RefundResult : int { Refunded = 0, WalletWriteFailed = 1, Refused = 2 };
+enum class CreditResult : int { Credited = 0, WalletWriteFailed = 1, Refused = 2 };
 
 struct IEconomyService {
     // One ceiling for writer and reader. A balance above this saves and then
@@ -164,7 +165,9 @@ struct IEconomyService {
     virtual int Cash() = 0;
     virtual bool IsCorrupt() const = 0;
     virtual bool TrySpend(int amount, const char* reason) = 0;
-    virtual void Credit(int amount, const char* reason) = 0;
+    // Credits income. The result tells the caller whether the payout reached
+    // disk; a failed credit must not be reported as a win or a sale.
+    virtual CreditResult Credit(int amount, const char* reason) = 0;
     // Reverses a debit. Balance grows, TotalSpent shrinks, TotalEarned is
     // untouched. The result says whether the reversal reached disk.
     virtual RefundResult Refund(int amount, const char* reason) = 0;

@@ -467,6 +467,45 @@ probe "the call row runs on the UI fiber again" \
       "    (void)c->restoration->garage().TryCallPersonalVehicle();" \
       "Row_CallVehicleDeliversThroughAJob"
 
+probe "wallet earned counter is uncapped again" \
+      src/features/wallet.cpp \
+      "    total_earned_ = SaturatingTotal(total_earned_, amount);" \
+      "    total_earned_ += amount;" \
+      "Wallet_LifetimeTotalsNeverOutgrowTheParserCeiling"
+
+probe "wallet spent counter is uncapped again" \
+      src/features/wallet.cpp \
+      "    total_spent_ = SaturatingTotal(total_spent_, amount);" \
+      "    total_spent_ += amount;" \
+      "Wallet_LifetimeTotalsNeverOutgrowTheParserCeiling"
+
+probe "blackjack ignores a failed payout credit" \
+      src/features/blackjack.cpp \
+      "        return economy->Credit(amount, reason) == ports::CreditResult::Credited;" \
+      "        (void)economy->Credit(amount, reason); return true;" \
+      "Blackjack_CreditFailureKeepsHandUnsettledAndCanRetry"
+
+probe "stock sale ignores a failed credit" \
+      src/features/stocks.cpp \
+      "    if (economy->Credit(proceeds, \"StockSell\") != ports::CreditResult::Credited) {" \
+      "    if (false) {" \
+      "Stocks_SellCreditFailureKeepsSharesAndSaysSo"
+
+probe "refund cleanup no longer writes the terminal state" \
+      src/features/garage.cpp \
+      "    const bool marked = WritePurchaseIntent(op, item, garage_id, slot, price, \"REFUNDED\");" \
+      "    const bool marked = false;" \
+      "Intent_RefundCleanupFailureMarksTerminalAndNeverMints"
+
+probe "claim refund failure leaves buying unblocked" \
+      src/features/garage.cpp \
+      "        purchases_blocked_ = true;
+        return Fail(OpStatus::PersistenceFailed,
+                    \"Save failed and the claim fee could not be refunded; buying is blocked.\");" \
+      "        return Fail(OpStatus::PersistenceFailed,
+                    \"Save failed and the claim fee could not be refunded; buying is blocked.\");" \
+      "Money_ClaimRefundFailureBlocksFurtherBuying"
+
 # The theme is a data file the host reads, so the branding contract test is the
 # only guard. These two prove it notices a pack that would install looking like
 # stock Kerosene.

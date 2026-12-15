@@ -256,6 +256,11 @@ private:
     void ReplayPurchaseIntent();
     bool SaveRejected(const char (*rejected)[96], int rejected_count);
     ports::RefundResult RefundDebit(int amount, const char* reason);
+    // After a successful refund, make the intent terminal even if Remove fails.
+    // Returns false and blocks further buying when neither terminal write nor
+    // delete can reach disk.
+    bool FinishRefundedIntent(const char* op, const char* item, const char* garage_id, int slot,
+                              int price);
 
     ports::Services services_{};
     GarageDef garages_[kMaxGarages]{};

@@ -382,9 +382,11 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
     if (!WritePurchaseIntent("GARAGE", content_id, "", -1, g->price, "DEBITED")) {
         const ports::RefundResult undo = RefundDebit(g->price, "RefundGarage");
         if (undo == ports::RefundResult::Refunded) {
-            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
+            const bool terminal = FinishRefundedIntent("GARAGE", content_id, "", -1, g->price);
             return Fail(OpStatus::PersistenceFailed,
-                        "Could not record the debit; the charge was refunded.");
+                        terminal ? "Could not record the debit; the charge was refunded."
+                                 : "Could not record the debit; the charge was refunded but the "
+                                   "intent could not be cleared; buying is blocked.");
         }
         purchases_blocked_ = true;
         return Fail(OpStatus::PersistenceFailed,
@@ -405,8 +407,11 @@ OpResult GarageLedger::TryBuyGarage(const char* content_id) {
         }
         const ports::RefundResult refund = RefundDebit(g->price, "RefundGarage");
         if (refund == ports::RefundResult::Refunded) {
-            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
-            return Fail(OpStatus::PersistenceFailed, "Save failed; cash refunded.");
+            const bool terminal = FinishRefundedIntent("GARAGE", content_id, "", -1, g->price);
+            return Fail(OpStatus::PersistenceFailed,
+                        terminal ? "Save failed; cash refunded."
+                                 : "Save failed; cash refunded but the intent could not be cleared; "
+                                   "buying is blocked.");
         }
         purchases_blocked_ = true;
         return Fail(OpStatus::PersistenceFailed,
@@ -492,9 +497,12 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
                              listing->price, "DEBITED")) {
         const ports::RefundResult undo = RefundDebit(listing->price, "RefundVehicle");
         if (undo == ports::RefundResult::Refunded) {
-            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
+            const bool terminal = FinishRefundedIntent("VEHICLE", listing->model_id,
+                                                       target->content_id, slot, listing->price);
             return Fail(OpStatus::PersistenceFailed,
-                        "Could not record the debit; the charge was refunded.");
+                        terminal ? "Could not record the debit; the charge was refunded."
+                                 : "Could not record the debit; the charge was refunded but the "
+                                   "intent could not be cleared; buying is blocked.");
         }
         purchases_blocked_ = true;
         return Fail(OpStatus::PersistenceFailed,
@@ -505,11 +513,13 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
     if (record == nullptr) {
         const ports::RefundResult refund = RefundDebit(listing->price, "RefundVehicle");
         if (refund == ports::RefundResult::Refunded) {
-            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
-        } else {
-            purchases_blocked_ = true;
+            (void)FinishRefundedIntent("VEHICLE", listing->model_id, target->content_id, slot,
+                                       listing->price);
+            return Fail(OpStatus::GarageFull, "Garage ledger is full.");
         }
-        return Fail(OpStatus::GarageFull, "Garage ledger is full.");
+        purchases_blocked_ = true;
+        return Fail(OpStatus::GarageFull,
+                    "Garage ledger is full and the refund failed; buying is blocked.");
     }
     Copy(record->garage_id, sizeof record->garage_id, target->content_id);
     record->slot = slot;
@@ -522,8 +532,12 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
         --record_count_;  // roll back the just-added record
         const ports::RefundResult refund = RefundDebit(listing->price, "RefundVehicle");
         if (refund == ports::RefundResult::Refunded) {
-            if (services_.persistence != nullptr) services_.persistence->Remove(kIntentFileName);
-            return Fail(OpStatus::PersistenceFailed, "Save failed; cash refunded.");
+            const bool terminal = FinishRefundedIntent("VEHICLE", listing->model_id,
+                                                       target->content_id, slot, listing->price);
+            return Fail(OpStatus::PersistenceFailed,
+                        terminal ? "Save failed; cash refunded."
+                                 : "Save failed; cash refunded but the intent could not be cleared; "
+                                   "buying is blocked.");
         }
         purchases_blocked_ = true;
         return Fail(OpStatus::PersistenceFailed,
@@ -882,8 +896,9 @@ OpResult GarageLedger::TryPayInsuranceClaim() {
         if (refund == ports::RefundResult::Refunded) {
             return Fail(OpStatus::PersistenceFailed, "Save failed; claim fee refunded.");
         }
+        purchases_blocked_ = true;
         return Fail(OpStatus::PersistenceFailed,
-                    "Save failed and the claim fee could not be refunded; the car stays destroyed.");
+                    "Save failed and the claim fee could not be refunded; buying is blocked.");
     }
 
     OpResult ok;
@@ -1165,6 +1180,24 @@ ports::RefundResult GarageLedger::RefundDebit(int amount, const char* reason) {
     return services_.economy->Refund(amount, reason);
 }
 
+bool GarageLedger::FinishRefundedIntent(const char* op, const char* item, const char* garage_id,
+                                        int slot, int price) {
+    ports::IPersistence* store = services_.persistence;
+    if (store == nullptr) {
+        purchases_blocked_ = true;
+        Copy(load_detail_, sizeof load_detail_, "refunded intent has no persistence");
+        return false;
+    }
+    // Terminal marker first: if the delete fails, the next launch reads
+    // REFUNDED and must not credit the same debit a second time.
+    const bool marked = WritePurchaseIntent(op, item, garage_id, slot, price, "REFUNDED");
+    const bool removed = store->Remove(kIntentFileName);
+    if (marked || removed) return true;
+    purchases_blocked_ = true;
+    Copy(load_detail_, sizeof load_detail_, "refunded intent could not be cleared");
+    return false;
+}
+
 bool GarageLedger::WritePurchaseIntent(const char* op, const char* item, const char* garage_id,
                                        int slot, int price, const char* state) {
     ports::IPersistence* store = services_.persistence;
@@ -1231,6 +1264,12 @@ void GarageLedger::ReplayPurchaseIntent() {
         cursor = line_end != nullptr ? line_end + 1 : nullptr;
     }
 
+    // A REFUNDED record is terminal: cleanup may fail, but no later launch may
+    // hold or credit the same debit again.
+    if (std::strcmp(state, "REFUNDED") == 0) {
+        store->Remove(kIntentFileName);
+        return;
+    }
     // PENDING means the debit never landed. Delete the record; refund nothing.
     if (std::strcmp(state, "DEBITED") != 0) {
         store->Remove(kIntentFileName);
@@ -1268,7 +1307,7 @@ void GarageLedger::ReplayPurchaseIntent() {
 
     const ports::RefundResult refund = RefundDebit(price, "RefundInterruptedPurchase");
     if (refund == ports::RefundResult::Refunded) {
-        store->Remove(kIntentFileName);
+        (void)FinishRefundedIntent(op, item, garage_id, slot, price);
         return;
     }
     purchases_blocked_ = true;

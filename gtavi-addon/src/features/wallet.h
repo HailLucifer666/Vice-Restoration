@@ -45,7 +45,7 @@ public:
     int Cash() override { return balance_; }
     bool IsCorrupt() const override { return corrupt_; }
     bool TrySpend(int amount, const char* reason) override;
-    void Credit(int amount, const char* reason) override;
+    ports::CreditResult Credit(int amount, const char* reason) override;
     ports::RefundResult Refund(int amount, const char* reason) override;
 
     // ---- wallet management -------------------------------------------------

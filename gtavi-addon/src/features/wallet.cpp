@@ -6,7 +6,17 @@
 namespace gta6::features {
 namespace {
 constexpr const char* kSchema = "WALLET_SCHEMA=1";
+
+// Lifetime counters share the parser's ceiling. They are informational, not a
+// spending limit, so they saturate instead of refusing a play session or
+// writing a file that Load() would reject on the next launch.
+int SaturatingTotal(int total, int amount) {
+    const long long sum = static_cast<long long>(total) + static_cast<long long>(amount);
+    if (sum > ports::IEconomyService::kMaxBalance) return ports::IEconomyService::kMaxBalance;
+    if (sum < 0) return 0;
+    return static_cast<int>(sum);
 }
+}  // namespace
 
 bool Wallet::TrySpend(int amount, const char* /*reason*/) {
     if (corrupt_) return false;
@@ -18,7 +28,7 @@ bool Wallet::TrySpend(int amount, const char* /*reason*/) {
     const int previous_spent = total_spent_;
 
     balance_ -= amount;
-    total_spent_ += amount;
+    total_spent_ = SaturatingTotal(total_spent_, amount);
 
     if (!Save()) {
         // Never leave the player debited for a purchase that did not stick.
@@ -29,22 +39,24 @@ bool Wallet::TrySpend(int amount, const char* /*reason*/) {
     return true;
 }
 
-void Wallet::Credit(int amount, const char* /*reason*/) {
-    if (corrupt_ || amount <= 0) return;
+ports::CreditResult Wallet::Credit(int amount, const char* /*reason*/) {
+    if (corrupt_ || amount <= 0) return ports::CreditResult::Refused;
     // The writer must never accept a balance the reader rejects: above this
     // ceiling the file saves and the next launch latches the wallet corrupt.
-    if (balance_ > kMaxBalance - amount) return;
+    if (balance_ > kMaxBalance - amount) return ports::CreditResult::Refused;
 
     const int previous_balance = balance_;
     const int previous_earned = total_earned_;
 
     balance_ += amount;
-    total_earned_ += amount;
+    total_earned_ = SaturatingTotal(total_earned_, amount);
 
     if (!Save()) {
         balance_ = previous_balance;
         total_earned_ = previous_earned;
+        return ports::CreditResult::WalletWriteFailed;
     }
+    return ports::CreditResult::Credited;
 }
 
 ports::RefundResult Wallet::Refund(int amount, const char* /*reason*/) {
@@ -96,6 +108,12 @@ bool Wallet::SetBalance(int amount) {
 
 bool Wallet::Save() {
     if (store_ == nullptr) return false;
+    // Belt and braces for the reader invariant: no path may write a field the
+    // parser rejects even if a future caller bypasses the setters.
+    if (balance_ < 0 || balance_ > kMaxBalance || total_spent_ < 0 ||
+        total_spent_ > kMaxBalance || total_earned_ < 0 || total_earned_ > kMaxBalance) {
+        return false;
+    }
 
     char text[256];
     const int n = std::snprintf(text, sizeof text, "%s\nBALANCE=%d\nSPENT=%d\nEARNED=%d\n",
