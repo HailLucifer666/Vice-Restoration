@@ -1,4 +1,4 @@
-# GTA VI Restoration Addon
+# Vice Restoration (GTA VI Kerosene addon)
 
 A Kerosene addon for GTA VI (Xbox Series build 1.0.2.1) running under Larp.
 It is a C++ rewrite of the gameplay systems in the GTA V overhaul in this repo —
@@ -19,9 +19,10 @@ reason rather than half-working, and both are recorded in the contract.
 | What | State |
 |---|---|
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 164 tests, 2127 checks |
-| Mutation probes proving the suite can fail | 54 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
-| Kerosene page | 41 rows across 9 sections, 2 lists |
+| Headless test suite | 171 tests, 2269 checks |
+| Mutation probes proving the suite can fail | 61 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
+| Kerosene page | Vice Restoration — 41 rows across 9 sections, 2 lists |
+| Menu theme | Vice Neon pack in [`branding/`](branding/README.md): own banner, logo, background and palette; host marks turned off |
 | Car Theft | wired to real natives |
 | Wanted + Pay 'n' Spray | wired; decay clears only (no setter exists) |
 | Garages + insurance ledger | logic, persistence and reconciliation complete |
@@ -101,9 +102,11 @@ Two consequences worth knowing:
 ## Deploy
 
 See [`docs/DEPLOY.md`](docs/DEPLOY.md). Short version: run
-`cmake\deploy.bat`, then `cmake\deploy.bat --install "<Larp>" --yes`. It copies
-the ASI **and** `locations.csv`/`catalogue.csv` and verifies their hashes; the
-ASI alone leaves the garage and shop disabled. Then press **Insert** in game.
+`cmake\deploy.bat`, then `cmake\deploy.bat --install "<...>\Larp\mods" --yes`
+(the folder holding `Kerosene.asi`, not the Larp root). It copies the ASI
+**and** `locations.csv`/`catalogue.csv` and verifies their hashes; the ASI
+alone leaves the garage and shop disabled. Install the theme with
+`branding\install-branding.ps1` (game closed). Then press **Insert** in game.
 
 ## Licences
 

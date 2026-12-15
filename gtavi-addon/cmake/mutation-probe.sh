@@ -20,7 +20,7 @@ cd "$(dirname "$0")/.." || exit 1
 
 PASS=0
 FAIL=0
-# Re-run one probe without the other 53: PROBE_FILTER="line cap" sh cmake/mutation-probe.sh
+# Re-run one probe without the other 60: PROBE_FILTER="line cap" sh cmake/mutation-probe.sh
 FILTER="${PROBE_FILTER:-}"
 
 probe() {
@@ -436,6 +436,21 @@ probe "the spawned car is tracked as a player target" \
       "        const int handle = ToId(vehicle);" \
       "        const int handle = Track(vehicle);" \
       "Adapter_TargetLookupsDoNotLeakHandleSlots"
+
+# The theme is a data file the host reads, so the branding contract test is the
+# only guard. These two prove it notices a pack that would install looking like
+# stock Kerosene.
+probe "the theme stops pointing at its banner" \
+      branding/vice_neon.ini \
+      "banner_image             = vice_neon\banner.png" \
+      "# probe: banner reference removed" \
+      "Branding_ThemeReferencesExist"
+
+probe "the logo points at a file that ships nowhere" \
+      branding/vice_neon.ini \
+      "logo_image               = vice_neon\logo.png" \
+      "logo_image               = vice_neon\missing.png" \
+      "Branding_ThemeReferencesExist"
 
 # A probe restores the file and touches it, but Ninja may still hold an object
 # built from the mutation if the timestamps are close. The only safe end is a

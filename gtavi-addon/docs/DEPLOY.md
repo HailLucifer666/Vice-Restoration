@@ -1,7 +1,9 @@
 # Deploying the Restoration addon
 
 Target: `F:\GTA VI\larp-v1.3.0-windows-FULL\Larp` (LarpCity v1.3.0 under
-`F:\GTA VI\GTA VI Xbox Build\GTA6.Xbox.v1.0.2.1-CYBERLEEK`).
+`F:\GTA VI\GTA VI Xbox Build\GTA6.Xbox.v1.0.2.1-CYBERLEEK`). The same addon
+also runs under Vodka at `F:\GTA VI\VODKA-073\mods`; every command below takes
+the folder that holds `Kerosene.asi` and `ViceHook.dll`.
 
 ## What is installed, and who put it there
 
@@ -50,6 +52,32 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
    is for iterating on plugin code without a restart; the launch the acceptance
    run certifies is a normal start with no Insert.
 
+## Install the Vice Neon menu theme
+
+The F4 header, palette and backgrounds are Kerosene's, so they are replaced by
+a theme pack that lives in this repo under `branding\`. Close the game: the
+script refuses while `Kerosene.asi` is locked, because the menu writes
+`settings.ini` at runtime.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File branding\install-branding.ps1 "F:\GTA VI\VODKA-073\mods"
+powershell -ExecutionPolicy Bypass -File branding\install-branding.ps1 "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods"
+```
+
+It installs `Kerosene\themes\vice_neon.ini` plus `themes\vice_neon\` (six
+hash-verified PNGs), backs up any previous pack, and writes
+`theme_file = vice_neon.ini` into `Kerosene\settings.ini` (backup
+`settings.ini.bak`). The theme sets `show_site = 0`, `show_version = 0`,
+`page_title_images = 0` and its own `logo_image`, so the Kerosene logo, URL,
+version and stock title art do not print.
+
+Verify in game, not from the script's exit code: F4 must open with the
+**VICE RESTORATION** banner and no Kerosene mark; Addons must list **Vice
+Restoration**. If the header is still stock, pick it once under **Menu Settings
+→ Accent Color → Vice Neon** (Reload Themes if unlisted). Rollback: restore
+`settings.ini.bak`, delete `themes\vice_neon.ini` and `themes\vice_neon\`.
+A Kerosene update that replaces `themes\` wipes the pack; re-run the installer.
+
 ## Stage, verify and roll back without touching the game
 
 `cmake\deploy.bat` hashes the sources, copies them, then proves the copy still
@@ -90,7 +118,7 @@ verified staging tree.
 
 - Open the menu with **F4**. (Under Larp the menu is F4, not F5 — Larp owns
   F5 to F10. Insert is the plugin reload, not the menu.)
-- Go to **Addons** and select **Restoration**.
+- Go to **Addons** and select **Vice Restoration**.
 - The page has About, Switches, Actions, World, Garages, Blackjack, Stocks,
   Mod Wallet and Diagnostics sections.
 - Press **Self-test** to get a corner message and a `ViceHook.log` line listing
@@ -153,7 +181,7 @@ not copied from a previous run. For the first acceptance run, install with the
 game closed and start it normally: do not use Insert, so the run starts from a
 clean process.
 
-1. **Fresh wallet.** F4 → Addons → Restoration. The log must show
+1. **Fresh wallet.** F4 → Addons → Vice Restoration. The log must show
    `garage ledger fresh (ok)`, `property data ...: 3 locations`,
    `catalogue ...: 12 models for sale`. Press *Add $100,000 To Wallet* once; the
    balance row reads `$100000` (the row prints the number without separators).
