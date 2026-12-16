@@ -330,7 +330,10 @@ void OnAdvanceMarket(void* user) {
     PageContext* c = Ctx(user);
     features::Restoration* r = R(user);
     if (r == nullptr) return;
-    r->stocks().AdvanceTick();
+    if (!r->stocks().AdvanceTick()) {
+        Notify(c, "Market could not be saved; prices are unchanged.");
+        return;
+    }
     char text[96];
     std::snprintf(text, sizeof text, "Market moved. %s is $%d.", r->stocks().SymbolAt(0),
                   r->stocks().PriceAt(0));

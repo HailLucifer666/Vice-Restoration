@@ -669,6 +669,72 @@ probe "the addon reports the old pre-release version" \
       'const char* const Instance::kVersion = "0.1.0";' \
       "Info_FillsRequiredFields"
 
+# ---- 2026-12-16 stocks portfolio persistence ------------------------------
+probe "stock buy skips its ledger save" \
+      src/features/stocks.cpp \
+      '    total_spent_ = SaturatingTotal(total_spent_, cost);
+    if (!Save()) {' \
+      '    total_spent_ = SaturatingTotal(total_spent_, cost);
+    if (false) {' \
+      "Stocks_WriteFailureRollsBackBuySellAndTick"
+
+probe "stock sell skips its ledger save" \
+      src/features/stocks.cpp \
+      '    realised_ = SaturatingTotal(realised_, proceeds);
+    if (!Save()) {' \
+      '    realised_ = SaturatingTotal(realised_, proceeds);
+    if (false) {' \
+      "Stocks_WriteFailureRollsBackBuySellAndTick"
+
+probe "market tick skips its ledger save" \
+      src/features/stocks.cpp \
+      '    if (!Save()) {
+        *this = before;
+        return false;
+    }' \
+      '    if (false) {
+        *this = before;
+        return false;
+    }' \
+      "Stocks_AdvanceTickPersistsAcrossRestart"
+
+probe "the saved market RNG is not the live one" \
+      src/features/stocks.cpp \
+      '                                kSchema, rng_, total_spent_, realised_, ticker_count_);' \
+      '                                kSchema, 12345u, total_spent_, realised_, ticker_count_);' \
+      "Stocks_AdvanceTickPersistsAcrossRestart"
+
+probe "startup never loads the saved portfolio" \
+      src/features/restoration.cpp \
+      '    stocks_.SetPersistence(services_.persistence);
+    stocks_.Load();' \
+      '    stocks_.SetPersistence(services_.persistence);' \
+      "Stocks_PortfolioRoundTripsAcrossRestart"
+
+probe "a corrupt portfolio does not refuse a trade" \
+      src/features/stocks.cpp \
+      '    if (corrupt_) {
+        r.status = StockStatus::PersistenceFailed;
+        CopyTruncated(r.message, sizeof r.message, "Stock ledger is corrupt; refusing to trade.");
+        return r;
+    }
+    if (quantity <= 0) {' \
+      '    if (false) {
+        r.status = StockStatus::PersistenceFailed;
+        CopyTruncated(r.message, sizeof r.message, "Stock ledger is corrupt; refusing to trade.");
+        return r;
+    }
+    if (quantity <= 0) {' \
+      "Stocks_CorruptLedgerRefusesTrading"
+
+probe "stocks stop retrying the backup after a truncated primary" \
+      src/features/stocks.cpp \
+      '    if (status == ports::ReadStatus::Ok && !from_backup) {
+        std::size_t backup_read = 0;' \
+      '    if (false) {
+        std::size_t backup_read = 0;' \
+      "Stocks_RecoverFromATruncatedPrimary"
+
 # A probe restores the file and touches it, but Ninja may still hold an object
 # built from the mutation if the timestamps are close. The only safe end is a
 # forced rebuild from the restored sources, then the suite. This line is what

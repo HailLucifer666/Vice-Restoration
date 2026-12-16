@@ -53,6 +53,9 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
     wallet_.SetPersistence(&persistence_);
     const bool loaded = wallet_.Load();
 
+    // The stock portfolio (stocks.dat) is attached and loaded by Restoration
+    // after it seeds its tickers, using the base.persistence installed below.
+
     base.persistence = &persistence_;
     base.economy = &wallet_;
     base.capabilities.persistence = true;
