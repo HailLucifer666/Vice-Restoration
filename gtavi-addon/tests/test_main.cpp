@@ -269,6 +269,16 @@ std::string ReadWholeFile(const std::string& path) {
     return out;
 }
 
+// The brand rule: user-facing copy names the host generically (the F4 menu
+// host, your host), never by its product name.
+bool ContainsHostBrand(const std::string& text) {
+    std::string lower = text;
+    for (char& c : lower) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return lower.find("kerosene") != std::string::npos;
+}
+
 void SeedLedger(gta6::features::GarageLedger& garage) {
     garage.RegisterGarage("garage.port_gellhorn", "Port Gellhorn Garage", 100.0f, -200.0f, 30.0f,
                           40.0f, 6, 30000);
@@ -437,6 +447,48 @@ TEST(Branding_ThemeReferencesExist) {
     CHECK(installer.find("holiday_2026=1") != std::string::npos);
 }
 
+// ---- host-neutral brand rule -----------------------------------------------
+
+// User-facing docs, theme metadata and data comments describe the host
+// generically ("F4 menu host", "<host>"). Historical gate records in
+// one-shot-work/ and production/release/ quote raw log lines verbatim and are
+// deliberately outside this guard.
+TEST(Docs_HaveNoHostBrand) {
+    namespace fs = std::filesystem;
+    const fs::path repo = fs::path(GTAVI_SOURCE_DIR).parent_path();
+    std::vector<fs::path> files;
+    auto add_file = [&files](const fs::path& path) {
+        if (fs::is_regular_file(path)) files.push_back(path);
+    };
+    auto add_md_dir = [&files](const fs::path& dir) {
+        if (!fs::is_directory(dir)) return;
+        for (const auto& entry : fs::directory_iterator(dir)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".md") {
+                files.push_back(entry.path());
+            }
+        }
+    };
+    add_file(repo / "README.md");
+    add_md_dir(repo / "docs");
+    add_file(repo / "gtavi-addon" / "README.md");
+    add_md_dir(repo / "gtavi-addon" / "docs");
+    add_file(repo / "gtavi-addon" / "branding" / "README.md");
+    add_file(repo / "gtavi-addon" / "branding" / "vice_neon.ini");
+    add_file(repo / "gtavi-addon" / "data" / "leonida" / "catalogue.csv");
+    add_file(repo / "gtavi-addon" / "data" / "leonida" / "locations.csv");
+
+    // A missing list must not turn the guard into a silent green.
+    CHECK(files.size() >= 10);
+    for (const fs::path& path : files) {
+        const std::string text = ReadWholeFile(path.string());
+        CHECK(!text.empty());
+        if (ContainsHostBrand(text)) {
+            const std::string where = path.filename().string() + " names the host brand";
+            Fail(__FILE__, __LINE__, "Docs_HaveNoHostBrand", where.c_str());
+        }
+    }
+}
+
 // ---- start-up --------------------------------------------------------------
 
 TEST(Init_RefusesNullOrWrongAbi) {
@@ -479,6 +531,14 @@ TEST(Init_CreatesOnePageWithTheDocumentedRows) {
     CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::Info), 5);
     CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::Toggle), 4);
     CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::List), 2);
+
+    // The brand rule applies to what the menu prints, not only to the docs.
+    for (const fake::ItemRecord& item : rig.kerosene.items) {
+        if (ContainsHostBrand(item.label) || ContainsHostBrand(item.description)) {
+            const std::string where = "page item names the host brand: " + item.label;
+            Fail(__FILE__, __LINE__, "Init_CreatesOnePageWithTheDocumentedRows", where.c_str());
+        }
+    }
 }
 
 TEST(Init_RegistersTickAndThreeEvents) {
@@ -3629,6 +3689,12 @@ TEST(Init_BuyVehicleSaysDeliveryIsUnavailable) {
     if (item != nullptr) {
         CHECK(item->kind == fake::ItemKind::List);
         CHECK(item->description.find("vehicles.txt was not found") != std::string::npos);
+    }
+    for (const fake::ItemRecord& rec : kerosene.items) {
+        if (ContainsHostBrand(rec.label) || ContainsHostBrand(rec.description)) {
+            const std::string where = "page item names the host brand: " + rec.label;
+            Fail(__FILE__, __LINE__, "Init_BuyVehicleSaysDeliveryIsUnavailable", where.c_str());
+        }
     }
 }
 

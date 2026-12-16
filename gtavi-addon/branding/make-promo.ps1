@@ -112,7 +112,7 @@ $fontSmall = New-Object System.Drawing.Font('Segoe UI', 22, [System.Drawing.Font
 $smallFmt = New-Object System.Drawing.StringFormat
 $smallFmt.Alignment = 'Center'; $smallFmt.LineAlignment = 'Center'
 $smallBrush = New-Object System.Drawing.SolidBrush($dim)
-$g.DrawString('KEROSENE ADDON  /  GTA VI 1.0.2.1  /  LARP + VODKA', $fontSmall, $smallBrush, [single]($W / 2.0), [single]($H - 56), $smallFmt)
+$g.DrawString('F4 ADDON  /  GTA VI 1.0.2.1  /  LARP + VODKA', $fontSmall, $smallBrush, [single]($W / 2.0), [single]($H - 56), $smallFmt)
 $smallBrush.Dispose(); $smallFmt.Dispose(); $fontSmall.Dispose(); $g.Dispose()
 $bmp.Save((Join-Path $promo 'banner.png'), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 Write-Host 'wrote portwatch\banner.png'

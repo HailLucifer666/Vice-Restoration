@@ -11,18 +11,18 @@ Where a plan assumption turned out to be wrong, it says so.
 
 ## 1. Runtime decision
 
-**A Kerosene addon, a single `.asi` loaded by ViceHook inside the game process.**
+**An F4 menu host addon, a single `.asi` loaded by ViceHook inside the game process.**
 
 | Piece | Pinned | Verified how |
 |---|---|---|
-| Kerosene | `0.10.2-alpha` | Downloaded from the GitHub release; SHA-256 `09f676c91e06bfd9a51e638588f7f458307cdb94a07adc0d8b2ce0551d1b7c2b` matched the publisher's `SHA256SUMS.txt` |
-| Addon ABI | `1.1` (`KEROSENE_ADDON_ABI_MAJOR 1`, `_MINOR 1`) | `include/kerosene_addon.h`, pinned in-repo |
-| ViceHook | **0.3.2** — the `larp-support` build | `third_party/vicehook/ViceHook.def` header; Kerosene's README states it "reports 0.3.2" |
+| Menu host | `0.10.2-alpha` | Downloaded from the GitHub release; SHA-256 `09f676c91e06bfd9a51e638588f7f458307cdb94a07adc0d8b2ce0551d1b7c2b` matched the publisher's `SHA256SUMS.txt` |
+| Addon ABI | `1.1` (major 1, minor 1) | the host addon interface header in `include/`, pinned in-repo |
+| ViceHook | **0.3.2** — the `larp-support` build | `third_party/vicehook/ViceHook.def` header; the menu host's README states it "reports 0.3.2" |
 | Game build | Xbox Series `1.0.2.1`, PE timestamp `1794606036` | `natives.h` header and ViceHook `getGameVersion()` |
 | Host | LarpCity `v1.3.0` | `Larp\BUILD.txt`, commit `f2d29fe` |
 
 > ⚠️ **Correction to the plan.** The plan says "pin ViceHook v0.6.0". No such
-> version exists on this machine or in the Kerosene release: the SDK ships
+> version exists on this machine or in the menu host release: the SDK ships
 > upstream **0.3.2** plus `getPadState` from the `larp-support` branch. This
 > matters because `ViceHook.def` is what generates our import library — pinning a
 > version that does not exist would have meant a link failure or, worse, a
@@ -31,19 +31,19 @@ Where a plan assumption turned out to be wrong, it says so.
 ### Why an addon and not a standalone plugin
 
 We get pages, rows, input handling, controller support, themes, locales, saved
-values and the event stream from Kerosene for free. A standalone `.asi` would
-have to reimplement all of it and would fight Kerosene for the same keys.
+values and the event stream from the menu host for free. A standalone `.asi` would
+have to reimplement all of it and would fight the menu host for the same keys.
 
 ### What this costs us
 
 An addon's `.asi` links against `ViceHook.dll`, so it cannot load unless
-ViceHook does. That is not a real risk — Kerosene itself requires ViceHook — but
+ViceHook does. That is not a real risk — the menu host itself requires ViceHook — but
 it does mean the deployed folder always has three files that must move together.
 
 ### The addon API does not touch the game
 
 This is the single most important structural fact, and it is easy to get wrong.
-`kerosene_addon.h` gives us **menu and data surfaces only** — `add_action`,
+The host addon interface header gives us **menu and data surfaces only** — `add_action`,
 `add_toggle`, `add_int`, `add_list`, `add_info`, `add_text_input`, events, and a
 tick. It has no weapon, vehicle, wanted-level or economy calls at all.
 
@@ -52,7 +52,7 @@ Every gameplay effect therefore goes through the **ViceHook SDK**
 tick or from `post_job` work. That split is the whole architecture:
 
 ```
-Kerosene addon API  →  pages, rows, input, events, saved values   (UI)
+Host addon API      →  pages, rows, input, events, saved values   (UI)
 ViceHook natives    →  everything that changes the game            (world)
 ```
 
@@ -86,7 +86,7 @@ blocked by content: Leonida district polygons, business coordinates, and a stock
 market model have no counterpart in the firmware we can read.
 
 Rule: any row that needs missing data ships **disabled with a one-line reason**
-(`item_set_badge(KEROSENE_BADGE_NA)` plus the reason in its description). A fake
+(the host's N/A badge plus the reason in its description). A fake
 implementation behind a live-looking row is a defect, not a placeholder.
 
 ### Do not port
@@ -124,7 +124,7 @@ reading them once per tick is cheaper than seven calls.
 renders `ports N/8`, and the self-test row logs the full breakdown.
 
 **A port's flag flips in the same commit that installs the real object.** When a
-port cannot be configured — Kerosene refuses a data folder, or the build has no
+port cannot be configured — the menu host refuses a data folder, or the build has no
 native for the operation — its pointer stays `null` and its flag stays false,
 and the feature says "No wallet available" instead of failing silently. This
 exists because this repo has shipped a false green before: a `NoOp` adapter
@@ -142,7 +142,7 @@ model hashes.** GTA VI models are 64-bit keys, not the 32-bit hashes GTA V used,
 and the names differ.
 
 **Property data comes from `data/leonida/locations.csv`** (2026-12-14), deployed
-beside the addon in `mods\Kerosene\addons\<id>\`. It is the only source of
+beside the addon in `mods\<host>\addons\<id>\`. It is the only source of
 purchasable properties: a missing or invalid file registers nothing and the
 garage refuses with the file, line and reason in `ViceHook.log`. The old
 hardcoded placeholder coordinates are gone.
@@ -150,7 +150,7 @@ hardcoded placeholder coordinates are gone.
 | Column | Meaning |
 | --- | --- |
 | `id` | permanent ledger key; saves reference it, never rename a row |
-| `source_id` | id in Kerosene's `locations.txt`, for the upstream check |
+| `source_id` | id in the menu host's `locations.txt`, for the upstream check |
 | `name` | menu title |
 | `x`, `y` | copied from the upstream row |
 | `z_source` | `ground` (upstream z=0 means "find the ground") or a measured height |
@@ -159,19 +159,19 @@ hardcoded placeholder coordinates are gone.
 
 **Attribution.** The coordinates and names are from *"GTA VI Landmarks Data"*,
 gtadb.org contributors ([map.gtadb.org](https://map.gtadb.org)), delivered
-through Kerosene's `locations.txt`, licensed **CC BY 4.0**. Changes: three rows
+through the menu host's `locations.txt`, licensed **CC BY 4.0**. Changes: three rows
 selected, stable ledger ids added, radii, slot counts and prices chosen for this
 mod. The bundled `tests/data/upstream_locations_pin.txt` records the three
 upstream rows, and a test compares the CSV against it (and against the installed
-file when `GTAVI_KEROSENE_LOCATIONS` is set).
+file when the upstream-locations environment variable is set).
 
 Snapshot the pin was taken from, verified 2026-12-15: installed
 `locations.txt` SHA-256
 `e522c91b1dcfad41f8a5bf358ed011f378d6dfc12cf9811d56bb9da9d7138eb0`.
 
-**Vehicle model keys are read from Kerosene's own list at init** (Phase C,
-2026-12-12). `mods\Kerosene\vehicles.txt` is found two levels up from the
-addon's data folder (`mods\Kerosene\addons\<id>\`), parsed once, and exposed to
+**Vehicle model keys are read from the menu host's own list at init** (Phase C,
+2026-12-12). `mods\<host>\vehicles.txt` is found two levels up from the
+addon's data folder (`mods\<host>\addons\<id>\`), parsed once, and exposed to
 the garage and the game layer as `ports::IModelCatalog`:
 
 - Format: `category|model name` or `category|model name|0xKEY`, with an optional
@@ -180,7 +180,7 @@ the garage and the game layer as `ports::IModelCatalog`:
   row and drops the rest, because the ledger has nowhere to store a preset.
 - A missing third column means the key is computed: the low 64 bits of
   `MurmurHash3_x64_128` (seed 0) of the lower-case name. That is the game's own
-  convention, taken from Kerosene's `util::modelKey`, whose published player
+  convention, taken from the menu host's `util::modelKey`, whose published player
   vector (`0x6B13B6B43F959856` for `player_story000_00`) is pinned in the tests.
 - No file: the catalogue stays empty, `DeliverySupported()` is false, the Call
   Personal Vehicle row is badged NA, and the Buy Vehicle description says the
@@ -195,7 +195,7 @@ ledger loop stays exercisable.
 
 `weapons.txt`, `peds.txt`, `scenarios.txt` and `locations.txt` are not read yet.
 Addon-supplied entries appear under the category `<addon name>: <category>` and
-are removed when the addon stops, so they can never shadow Kerosene's own.
+are removed when the addon stops, so they can never shadow the menu host's own.
 
 The C# catalogue for reference (26 vehicles, exact prices) is in
 `ClassicGTAHostController.SeedGarageDefaults`, lines 336–380. Those are GTA V
@@ -292,7 +292,7 @@ The C# tree is frozen as a reference, verified from `ClassicGTAHostScript.BuildM
 - No test pins the leaf count, so it is a design reference rather than a
   behavioural contract.
 
-Kerosene gives us proper widgets, so the C++ menu should be **better shaped** than
+The menu host gives us proper widgets, so the C++ menu should be **better shaped** than
 the C# one, not a copy: lists for vehicle/bet/stock selection, ints/floats for
 quantities, toggles for the booleans, headers per section, and a text input for
 anything free-form. The 103 flat actions become far fewer rows with real controls.
@@ -301,7 +301,7 @@ anything free-form. The 103 flat actions become far fewer rows with real control
 
 Never bind: **F4** (ViceHook's menu), **F5–F10** (Larp's own), **Insert** (ViceHook
 plugin reload), **F7** (first-person), **F9** (performance panel). All actions go
-through Kerosene rows; we bind no hotkeys of our own.
+through host menu rows; we bind no hotkeys of our own.
 
 ---
 
@@ -325,7 +325,7 @@ loading a save and exercising every page is.
 | Risk | Mitigation |
 |---|---|
 | Native IDs change with a game build | Pinned to `1.0.2.1` / `1794606036`. `natives.h` is vendored, and the build is asserted in `ReadHostInfo()`. |
-| Kerosene/ViceHook API churn | Release and ABI pinned in this document. `KEROSENE_API_HAS` guards every call newer than 1.0, so we still load on older Kerosene. |
+| Host addon API / ViceHook churn | Release and ABI pinned in this document. The API-size macro guards every call newer than 1.0, so we still load on older host builds. |
 | A needed native is missing | Fallback order: `register_tick` + `post_job`, then an overlay drawn with `drawText`/`drawRect`, then a standalone ViceHook plugin. |
 | Full rewrite loses C# behaviour | The 170-test contract plus the quirks list above. Each ported feature cites its C# test ids in the C++ test name. |
 | False green from stub wiring | The pointer ⟺ capability invariant test over both data-folder branches, plus a self-test row showing `ports N/8`. |
@@ -368,7 +368,7 @@ entry below was checked by parsing the vendored header, not remembered.
 | any bulk give-weapon-by-hash | **Pocket Arsenal cannot grant weapons.** `SupportsBulkGrant()` is false and the row refuses out loud. |
 | `IS_CUTSCENE_ACTIVE` | cutscene gating cannot run. Car theft can fire during a cutscene. |
 | `IS_PAUSE_MENU_ACTIVE` | pause gating cannot run. |
-| `NETWORK_IS_SESSION_STARTED` / `IN_SESSION` | Online cannot be probed. Treated as offline because Larp is story-mode only and Kerosene is offline-only, and reported as a gap. |
+| `NETWORK_IS_SESSION_STARTED` / `IN_SESSION` | Online cannot be probed. Treated as offline because Larp is story-mode only and the menu host is offline-only, and reported as a gap. |
 | `IS_MISSION_ACTIVE` | mission-based blip hiding is unavailable. |
 | control hashes for combat controls | `EnableCombatControlsThisFrame` is a no-op. |
 
@@ -419,7 +419,7 @@ This is a **user decision**, not an implementation detail.
 The counts above are historical records. The tree today runs **198 tests /
 2477 checks**, and `cmake\mutation-probe.sh` carries **89** probes, all caught.
 Two of the new probes cover the branding pack: the theme must point at its
-banner, and its logo must name a file that ships. The addon and its Kerosene
+banner, and its logo must name a file that ships. The addon and its menu
 page are both named **Vice Restoration**; the F4 header look is the **Vice
 Neon** theme, whose art is generated by `branding\make-branding.ps1` and
 installed by `branding\install-branding.ps1`.
@@ -461,15 +461,15 @@ The live two-launch acceptance remains the only unproven step; `observed:1`–
 
 The first audit covered what the three vertical-slice features needed. Building the
 garage exposed two more, both about **model identity**, and both are now closed by
-reading Kerosene's `vehicles.txt` (section 4):
+reading the menu host's `vehicles.txt` (section 4):
 
 | Was missing | How it is closed |
 |---|---|
-| a model *name* to 64-bit key table | `data::ModelCatalog` parses the file at init; `SpawnPersonalVehicle` computes or looks up the key and calls ViceHook's `spawnVehicle`, waiting for the model on Kerosene's worker fiber (the delivery is posted as a job). `SupportsSpawn()` is true; `GarageLedger::DeliverySupported()` additionally requires the table, so a delivery without data refuses instead of attempting a spawn it cannot build. |
+| a model *name* to 64-bit key table | `data::ModelCatalog` parses the file at init; `SpawnPersonalVehicle` computes or looks up the key and calls ViceHook's `spawnVehicle`, waiting for the model on the menu host's worker fiber (the delivery is posted as a job). `SupportsSpawn()` is true; `GarageLedger::DeliverySupported()` additionally requires the table, so a delivery without data refuses instead of attempting a spawn it cannot build. |
 | a model hash to name mapping | `IsVehicleAliveWithModel` reads `GET_ENTITY_MODEL` as a **uint64** (the SDK header's `Hash` is 32-bit and would truncate), compares it to the token's key, and the garage rejects a spawn that returned another model. Save-current maps a key back to the catalogue's name and takes the bike flag from the table's category. |
 
 The one part not verified: whether ViceHook's `spawnVehicle` succeeds on this
-build. Kerosene documents it failing on some 1.0.2.1 builds because of the TLS
+build. The menu host documents it failing on some 1.0.2.1 builds because of the TLS
 script-program lookup, and ships its own replacement. We call the SDK's path and
 log every refusal with its cause; the first live delivery decides.
 

@@ -450,7 +450,7 @@ OpResult GarageLedger::TryBuyVehicle(const char* model_id) {
     const ports::IModelCatalog* catalog = services_.catalog;
     if (catalog == nullptr || !catalog->Ready()) {
         return Fail(OpStatus::UnknownVehicleModel,
-                    "Vehicle data missing (Kerosene's vehicles.txt); sales are disabled.");
+                    "Vehicle data missing (the menu host's vehicles.txt); sales are disabled.");
     }
     if (!ModelKnown(*catalog, listing->model_id)) {
         return Fail(OpStatus::UnknownVehicleModel,
@@ -684,7 +684,7 @@ OpResult GarageLedger::BeginPersonalVehicleDelivery(DeliveryPlan* out) {
     // would send the player to fix the wrong thing.
     if (services_.catalog == nullptr || !services_.catalog->Ready()) {
         return Fail(OpStatus::SpawnFailed,
-                    "Delivery unavailable: Kerosene's vehicles.txt was not found "
+                    "Delivery unavailable: the menu host's vehicles.txt was not found "
                     "(see ViceHook.log).");
     }
     if (!ModelKnown(*services_.catalog, chosen->model_id)) {

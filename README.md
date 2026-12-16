@@ -4,10 +4,10 @@
   <h1>Vice Restoration</h1>
 
   <p><b>Classic GTA sandbox rules for GTA VI.</b><br>
-  A <b>Kerosene addon</b> for GTA VI (Xbox Series build 1.0.2.1) on PC via <b>Larp</b> or <b>Vodka</b>:
+  An <b>F4 addon mod</b> for GTA VI (Xbox Series build 1.0.2.1) on PC via <b>Larp</b> or <b>Vodka</b>:
   instant car theft, classic wanted + Pay 'n' Spray, garages you own, a 12-model car shop with
   mechanic delivery and insurance, Blackjack, stocks and a Mod Wallet — on its own page in
-  Kerosene's <b>F4</b> menu, dressed in the <b>Vice Neon</b> theme.</p>
+  your <b>F4</b> menu host, dressed in the <b>Vice Neon</b> theme.</p>
 
   <p>
     <a href="https://discord.gg/ptHPBCvy"><img src="docs/media/badges/discord.svg" alt="discord: join the crew" height="28"></a>
@@ -25,8 +25,8 @@
 
 ## What it is
 
-**Vice Restoration** (`GTAVI-Restoration.asi`) is a native **C++ Kerosene addon** for GTA VI. It runs inside
-Kerosene's menu as **F4 → Addons → Vice Restoration** and brings the classic GTA sandbox back to
+**Vice Restoration** (`GTAVI-Restoration.asi`) is a native **C++ F4-menu addon** for GTA VI. It runs inside
+your menu host as **F4 → Addons → Vice Restoration** and brings the classic GTA sandbox back to
 GTA VI story mode:
 
 - **Instant Car Theft** — unlock a parked car, silence its alarm, calm the driver. Never deletes a
@@ -38,9 +38,9 @@ GTA VI story mode:
 - **Blackjack & stocks** — a rules-complete 21 table and a three-ticker market, both paid from the
   addon's own **Mod Wallet**.
 - **Vice Neon theme** — our own menu header, wordmark, background, selection bar and palette under
-  Kerosene `themes\vice_neon\`.
+  `<host>\themes\vice_neon\`.
 
-The behaviour is written once in pure C++ and tested headlessly (no game, no Kerosene, no ViceHook);
+The behaviour is written once in pure C++ and tested headlessly (no game, no menu host, no ViceHook);
 only the thin adapter in `src/game/` talks to the game's natives through ViceHook.
 
 ---
@@ -111,17 +111,19 @@ An unknown model is refused before anything spawns. The rest of the section:
 | --- | --- |
 | Game | **GTA VI** Xbox Series build **1.0.2.1** (`game_scarlett_master.exe`) on PC |
 | Host layer | **Vodka** (tested 0.7.5) or **Larp / LarpCity** (tested 1.3.0) |
-| Hook | **ViceHook** 0.3.2 (shipped in the Kerosene zip) |
-| Menu | **Kerosene** 0.10.2-alpha — [kerosene.gg](https://kerosene.gg) |
+| Hook | **ViceHook** 0.3.2 (shipped with the menu host zip) |
+| Menu host | **F4 menu host** (tested 0.10.2-alpha; newer builds compatible) |
 
 ## Install
 
 1. Close the game (the ASI is locked while it runs).
 2. Build the addon (`cmake\build.bat` → `build\dist\GTAVI-Restoration.asi`) and copy
    **`GTAVI-Restoration.asi`** into your host's `mods` folder, the one holding
-   `Kerosene.asi` and `ViceHook.dll`.
+   the menu host's `.asi` and `ViceHook.dll`.
 3. Copy **`data\leonida\locations.csv`** and **`data\leonida\catalogue.csv`** into
-   `mods\Kerosene\addons\com.classicgta.gtavi-restoration\`. The ASI alone loads, but the garage and
+   `mods\<host>\addons\com.classicgta.gtavi-restoration\` — here `<host>` is the menu host's
+   folder inside `mods`; open the `mods` folder that holds your menu host's `.asi` and
+   `ViceHook.dll` and use that host folder's name. The ASI alone loads, but the garage and
    shop stay disabled without the data files.
 4. Optional — install the **Vice Neon** theme (game closed):
    ```powershell
@@ -156,7 +158,7 @@ this project builds against; edit its `MSVC_ROOT`/`SDK_ROOT` if your paths diffe
 | Headless test suite | **198/198 tests (2,477 checks)** — behaviour, persistence, page layout, branding contract |
 | Mutation probes | **89/89 caught** — each guard broken on purpose, watched red, restored green |
 | Deploy self-test | **PASS** — staging, tamper detection, wrong-root refusal, backup/rollback |
-| ASI contract | exports exactly `kerosene_addon_info/init/shutdown`; depends only on `ViceHook.dll` + `KERNEL32.dll` |
+| ASI contract | exports exactly the three addon entry points (`info`/`init`/`shutdown`); depends only on `ViceHook.dll` + `KERNEL32.dll` |
 | Live session (Vodka 0.7.5, 2026-12-16) | addon loaded and initialised cleanly in-world, `theme: Vice Neon (vice_neon.ini) applied`, **0 error lines** across a 3 h 36 min session |
 
 The scripted two-launch in-game acceptance trace (the six buy/call/store steps) is the next planned
@@ -184,12 +186,12 @@ The addon logs the gap count at startup: `10/11 native gaps` today (`SET_MAX_WAN
 ## Repo layout
 
 ```
-gtavi-addon/           the GTA VI Kerosene addon (C++)
-  src/features/        pure behaviour — no Kerosene, no ViceHook
-  src/kerosene/        addon ABI adapter + the Vice Restoration page layout
+gtavi-addon/           the GTA VI F4-menu addon (C++)
+  src/features/        pure behaviour — no menu host, no ViceHook
+  src/ (adapter)       addon ABI adapter + the Vice Restoration page layout
   src/game/            the only place ViceHook is included
   src/data/            model keys, locations and catalogue parsers
-  tests/               headless suite + fake Kerosene/ViceHook
+  tests/               headless suite + fake host/ViceHook
   branding/            Vice Neon theme pack + install/make scripts
   data/leonida/        locations.csv (3 properties) · catalogue.csv (12 models)
   docs/                DEPLOY.md · GTAVI_PORT_CONTRACT.md
@@ -221,12 +223,12 @@ C# suite remains the behaviour contract. See
 ## Data, credits & licence
 
 - **Property data**: GTA VI Landmarks Data, gtadb.org contributors (map.gtadb.org), CC BY 4.0, via
-  Kerosene's `locations.txt` — filtered to three rows; stable ledger ids, radii, slot counts and
-  prices are this mod's own (illustrative). Source snapshot is recorded in
+  the host menu's locations data (`locations.txt`) — filtered to three rows; stable ledger ids,
+  radii, slot counts and prices are this mod's own (illustrative). Source snapshot is recorded in
   `gtavi-addon/data/leonida/locations.csv`.
-- **Vehicle model keys**: Kerosene's `vehicles.txt` and the game's model hashes; catalogue prices
-  are illustrative.
-- **Kerosene addon ABI** by NaVAWU (MIT) — `gtavi-addon/include/kerosene_addon.h`.
+- **Vehicle model keys**: the host menu's `vehicles.txt` and the game's model hashes; catalogue
+  prices are illustrative.
+- **Host addon interface header** by NaVAWU (MIT) — see `gtavi-addon/include/`.
 - **ViceHook SDK** — see `gtavi-addon/third_party/vicehook/LICENSE`.
 - This project: **GPL-3.0** (`LICENSE`). Not affiliated with Rockstar Games or Take-Two Interactive.
 

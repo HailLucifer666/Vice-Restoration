@@ -356,7 +356,7 @@ struct VehicleImpl final : ports::IVehicleService {
         const ports::ModelEntry* entry =
             by_key ? g_catalog->FindByKey(key) : g_catalog->Find(model_id);
         if (entry == nullptr) {
-            LogOnce("restoration: delivery refused: the model is not in Kerosene's vehicles.txt");
+            LogOnce("restoration: delivery refused: the model is not in the menu host's vehicles.txt");
             return false;
         }
         if (by_key && entry->key != key) {
@@ -389,7 +389,7 @@ struct VehicleImpl final : ports::IVehicleService {
         if (made == FALSE || !vehicle.valid()) {
             LogOnce(
                 "restoration: delivery refused: ViceHook spawnVehicle returned FALSE (script-program "
-                "lookup; Kerosene documents the TLS-slot mismatch on 1.0.2.1)");
+                "lookup; the menu host documents the TLS-slot mismatch on 1.0.2.1)");
             return false;
         }
         LogDeliveredHeading(vehicle, spawn.heading);

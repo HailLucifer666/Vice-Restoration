@@ -275,10 +275,10 @@ probe "delivery forgets the model table" \
       src/features/garage.cpp \
       "    if (services_.catalog == nullptr || !services_.catalog->Ready()) {
         return Fail(OpStatus::SpawnFailed,
-                    \"Delivery unavailable: Kerosene's vehicles.txt was not found \"" \
+                    \"Delivery unavailable: the menu host's vehicles.txt was not found \"" \
       "    if (false) {
         return Fail(OpStatus::SpawnFailed,
-                    \"Delivery unavailable: Kerosene's vehicles.txt was not found \"" \
+                    \"Delivery unavailable: the menu host's vehicles.txt was not found \"" \
       "Garage_DeliveryRefusesWithoutTheModelTable"
 
 probe "the badge ignores the missing table" \
@@ -649,6 +649,19 @@ probe "the logo points at a file that ships nowhere" \
       "logo_image               = vice_neon\logo.png" \
       "logo_image               = vice_neon\missing.png" \
       "Branding_ThemeReferencesExist"
+
+# ---- 2026-12-16 v1.0.0 brand rule ------------------------------------------
+probe "a user-facing doc names the host brand" \
+      ../README.md \
+      "is a native **C++ F4-menu addon** for GTA VI" \
+      "is a native **C++ Kerosene addon** for GTA VI" \
+      "Docs_HaveNoHostBrand"
+
+probe "the Buy Vehicle fallback description names the host brand" \
+      src/kerosene/pages.cpp \
+      ': "The menu host'"'"'s vehicles.txt was not found, so delivery is unavailable. "' \
+      ': "Kerosene'"'"'s vehicles.txt was not found, so delivery is unavailable. "' \
+      "Init_BuyVehicleSaysDeliveryIsUnavailable"
 
 # A probe restores the file and touches it, but Ninja may still hold an object
 # built from the mutation if the timestamps are close. The only safe end is a

@@ -507,7 +507,7 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
             context->restoration->garage().DeliverySupported()
                 ? "Models and prices come from data/leonida/catalogue.csv. An unknown model is "
                   "refused before anything spawns."
-                : "Kerosene's vehicles.txt was not found, so delivery is unavailable. "
+                : "The menu host's vehicles.txt was not found, so delivery is unavailable. "
                   "Bought cars go into a garage slot only.",
             context->vehicle_options, context->vehicle_count, 0, &OnBuySelectedVehicle, context);
     }

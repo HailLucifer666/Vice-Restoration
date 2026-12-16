@@ -1,6 +1,6 @@
 # GTA VI Restoration — the twelve models the shop sells.
-# model: the token Kerosene's vehicles.txt lists and the game hashes; it must
-#   appear there or the row is refused at purchase.
+# model: the token the menu host's vehicles.txt lists and the game hashes; it
+#   must appear there or the row is refused at purchase.
 # category: Standard | Supercar | Sports | Motorcycle | Classic. Motorcycle
 #   marks the bike split used by slots and insurance.
 # Prices are illustrative for this mod, not game economy values.

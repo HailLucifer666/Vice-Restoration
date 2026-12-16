@@ -3,7 +3,10 @@
 Target: `F:\GTA VI\larp-v1.3.0-windows-FULL\Larp` (LarpCity v1.3.0 under
 `F:\GTA VI\GTA VI Xbox Build\GTA6.Xbox.v1.0.2.1-CYBERLEEK`). The same addon
 also runs under Vodka at `F:\GTA VI\VODKA-073\mods`; every command below takes
-the folder that holds `Kerosene.asi` and `ViceHook.dll`.
+the `mods` folder that holds your menu host's `.asi` and `ViceHook.dll`.
+
+`<host>` in the paths below is the menu host's own folder inside `mods` — the
+folder holding its `addons\` and `themes\` trees.
 
 ## What is installed, and who put it there
 
@@ -12,17 +15,17 @@ difference between debugging the addon and debugging the harness.
 
 | Path | What | Installed by |
 |---|---|---|
-| `Larp\bin\xinput1_4.dll` | ViceHook's loader — hooks the game so `.asi` plugins load | Kerosene 0.10.2-alpha `larp` zip |
+| `Larp\bin\xinput1_4.dll` | ViceHook's loader — hooks the game so `.asi` plugins load | menu host 0.10.2-alpha `larp` zip |
 | `Larp\bin\SDL3.dll` | SDL3, so Larp reads PlayStation pads | same zip (`sdl3\SDL3.dll`) |
 | `Larp\mods\ViceHook.dll` | the script hook every plugin runs on | same zip |
-| `Larp\mods\Kerosene.asi` | the menu itself | same zip |
-| `Larp\mods\Kerosene\` | Kerosene's data: lists, themes, locales | same zip |
+| `Larp\mods\<host>.asi` | the menu host itself | same zip |
+| `Larp\mods\<host>\` | the menu host's data: lists, themes, locales | same zip |
 | `Larp\mods\GTAVI-Restoration.asi` | **our addon** | `cmake\build.bat` then copy |
 
-The Kerosene zip was verified against the publisher's SHA-256 before extraction:
+The menu host zip was verified against the publisher's SHA-256 before extraction:
 
 ```
-09f676c91e06bfd9a51e638588f7f458307cdb94a07adc0d8b2ce0551d1b7c2b  Kerosene-0.10.2-alpha-larp.zip
+09f676c91e06bfd9a51e638588f7f458307cdb94a07adc0d8b2ce0551d1b7c2b  <host>-0.10.2-alpha-larp.zip
 ```
 
 ## Install or update the addon
@@ -38,14 +41,15 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
    cmake\deploy.bat
    cmake\deploy.bat --install "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods" --yes
    ```
-   The argument is `Larp\mods`, the folder that holds `Kerosene.asi` and
-   `ViceHook.dll`. Passing the Larp root lands the ASI where ViceHook never
-   looks; the script now refuses a folder without either file.
-   A manual copy needs all three files:
+   The argument is `Larp\mods`, the `mods` folder that holds the menu host's
+   `.asi` and `ViceHook.dll`. Passing the Larp root lands the ASI where
+   ViceHook never looks; the script now refuses a folder without either file.
+   A manual copy needs all three files (replace `<host>` with the menu host's
+   folder name inside `mods`):
    ```bat
    copy /Y build\dist\GTAVI-Restoration.asi "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\"
-   copy /Y data\leonida\locations.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Kerosene\addons\com.classicgta.gtavi-restoration\"
-   copy /Y data\leonida\catalogue.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\Kerosene\addons\com.classicgta.gtavi-restoration\"
+   copy /Y data\leonida\locations.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\<host>\addons\com.classicgta.gtavi-restoration\"
+   copy /Y data\leonida\catalogue.csv "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\<host>\addons\com.classicgta.gtavi-restoration\"
    ```
    The ASI alone starts, but the garage and shop are disabled without the CSVs.
 3. In game, press **Insert**. ViceHook reloads every plugin, ours included. That
@@ -54,36 +58,36 @@ The Kerosene zip was verified against the publisher's SHA-256 before extraction:
 
 ## Install the Vice Neon menu theme
 
-The F4 header, palette and backgrounds are Kerosene's, so they are replaced by
-a theme pack that lives in this repo under `branding\`. Close the game: the
-script refuses while `Kerosene.asi` is locked, because the menu writes
-`settings.ini` at runtime.
+The F4 header, palette and backgrounds belong to the menu host, so they are
+replaced by a theme pack that lives in this repo under `branding\`. Close the
+game: the script refuses while the menu host's `.asi` is locked, because the
+menu writes `settings.ini` at runtime.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File branding\install-branding.ps1 "F:\GTA VI\VODKA-073\mods"
 powershell -ExecutionPolicy Bypass -File branding\install-branding.ps1 "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods"
 ```
 
-It installs `Kerosene\themes\vice_neon.ini` plus `themes\vice_neon\` (six
+It installs `<host>\themes\vice_neon.ini` plus `themes\vice_neon\` (six
 hash-verified PNGs), backs up any previous pack, and writes
-`theme_file = vice_neon.ini` into `Kerosene\settings.ini` (backup
+`theme_file = vice_neon.ini` into `<host>\settings.ini` (backup
 `settings.ini.bak`). The theme sets `show_site = 0`, `show_version = 0`,
-`page_title_images = 0` and its own `logo_image`, so the Kerosene logo, URL,
+`page_title_images = 0` and its own `logo_image`, so the host logo, URL,
 version and stock title art do not print.
 
 Verify in game, not from the script's exit code: F4 must open with the
-**VICE RESTORATION** banner and no Kerosene mark; Addons must list **Vice
+**VICE RESTORATION** banner and no host mark; Addons must list **Vice
 Restoration**. If the header is still stock, pick it once under **Menu Settings
 → Accent Color → Vice Neon** (Reload Themes if unlisted). Rollback: restore
 `settings.ini.bak`, delete `themes\vice_neon.ini` and `themes\vice_neon\`.
-A Kerosene update that replaces `themes\` wipes the pack; re-run the installer.
+A menu host update that replaces `themes\` wipes the pack; re-run the installer.
 
 ## Stage, verify and roll back without touching the game
 
 `cmake\deploy.bat` hashes the sources, copies them, then proves the copy still
 matches those hashes. It refuses an ASI older than `src/` or `data/`, so build
 first. Its layout mirrors `Larp\mods`: the ASI at the root, both CSVs under
-`Kerosene\addons\com.classicgta.gtavi-restoration\`.
+`<host>\addons\com.classicgta.gtavi-restoration\`.
 
 ```bat
 cmake\deploy.bat                    rem stage into build\stage
@@ -131,7 +135,7 @@ verified staging tree.
 Look for these lines in `Larp\mods\ViceHook.log` (next to `ViceHook.dll`):
 
 ```
-addon ...: loaded, 1 page(s)          <- Kerosene accepted the addon
+addon ...: loaded, 1 page(s)          <- the menu host accepted the addon
 restoration: data folder ...; wallet fresh (no wallet.dat yet)   <- first launch
 restoration: data folder ...; wallet loaded                      <- later launches
 restoration: property data ...: 3 locations; garages enabled
@@ -144,14 +148,14 @@ A line saying `garages disabled` or `property data ... cannot open` means the tw
 CSVs did not reach the addon folder; copy them with `cmake\deploy.bat`, not the
 ASI alone.
 
-If the addon is missing from the Addons page, the log says why — Kerosene
-documents each message in `docs/ADDONS.md`. The three that matter:
+If the addon is missing from the Addons page, the log says why — the menu host
+documents each message in its addons docs. The three that matter:
 
 | Log says | Meaning |
 |---|---|
-| nothing at all | The `.asi` is not next to `Kerosene.asi`, or the game has not been restarted / Insert not pressed |
-| `rejected` | The addon `id` clashes, or the ABI is one this Kerosene does not speak |
-| `kerosene_addon_init returned N` | Our `init` refused: read the reason in the same log |
+| nothing at all | The `.asi` is not next to the menu host's `.asi`, or the game has not been restarted / Insert not pressed |
+| `rejected` | The addon `id` clashes, or the ABI is one this host does not speak |
+| the addon init returned N | Our `init` refused: read the reason in the same log |
 
 ## Uninstall
 
@@ -160,9 +164,9 @@ del "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods\GTAVI-Restoration.asi"
 ```
 
 To remove saved switch values too, delete
-`Larp\mods\Kerosene\addons\com.classicgta.gtavi-restoration\`.
+`Larp\mods\<host>\addons\com.classicgta.gtavi-restoration\`.
 
-To remove Kerosene and ViceHook entirely, delete `Larp\bin\xinput1_4.dll`,
+To remove the menu host and ViceHook entirely, delete `Larp\bin\xinput1_4.dll`,
 `Larp\bin\SDL3.dll` and the `Larp\mods` folder. Nothing else was touched — the
 install was purely additive, verified before copying: `bin` had no
 `xinput1_4.dll` and no `SDL3.dll`, and there was no `mods` folder at all.

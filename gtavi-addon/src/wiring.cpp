@@ -32,8 +32,8 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
         persistence_.SetDataDir(nullptr);
         wallet_.SetPersistence(nullptr);
         catalog_.Clear();
-        leonida_.Clear("no data folder from Kerosene");
-        catalogue_.Clear("no data folder from Kerosene");
+        leonida_.Clear("no data folder from the menu host");
+        catalogue_.Clear("no data folder from the menu host");
         base.persistence = nullptr;
         base.economy = nullptr;
         base.catalog = nullptr;
@@ -44,7 +44,7 @@ ports::Services Wiring::Build(const KeroseneApiV1* api, ports::Services base) {
         base.capabilities.persistence = false;
         base.capabilities.economy = false;
         k.Log(KEROSENE_LOG_WARNING,
-              "restoration: no data folder from Kerosene; wallet, saves and vehicle delivery are "
+              "restoration: no data folder from the menu host; wallet, saves and vehicle delivery are "
               "disabled");
         return base;
     }
