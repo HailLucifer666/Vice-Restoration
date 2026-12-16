@@ -275,10 +275,10 @@ probe "delivery forgets the model table" \
       src/features/garage.cpp \
       "    if (services_.catalog == nullptr || !services_.catalog->Ready()) {
         return Fail(OpStatus::SpawnFailed,
-                    \"Delivery unavailable: Kerosene's vehicles.txt was not found \"" \
+                    \"Delivery unavailable: the menu host's vehicles.txt was not found \"" \
       "    if (false) {
         return Fail(OpStatus::SpawnFailed,
-                    \"Delivery unavailable: Kerosene's vehicles.txt was not found \"" \
+                    \"Delivery unavailable: the menu host's vehicles.txt was not found \"" \
       "Garage_DeliveryRefusesWithoutTheModelTable"
 
 probe "the badge ignores the missing table" \
@@ -649,6 +649,91 @@ probe "the logo points at a file that ships nowhere" \
       "logo_image               = vice_neon\logo.png" \
       "logo_image               = vice_neon\missing.png" \
       "Branding_ThemeReferencesExist"
+
+# ---- 2026-12-16 v1.0.0 brand rule ------------------------------------------
+probe "a user-facing doc names the host brand" \
+      ../README.md \
+      "is a native **C++ F4-menu addon** for GTA VI" \
+      "is a native **C++ Kerosene addon** for GTA VI" \
+      "Docs_HaveNoHostBrand"
+
+probe "the Buy Vehicle fallback description names the host brand" \
+      src/kerosene/pages.cpp \
+      ': "The menu host'"'"'s vehicles.txt was not found, so delivery is unavailable. "' \
+      ': "Kerosene'"'"'s vehicles.txt was not found, so delivery is unavailable. "' \
+      "Init_BuyVehicleSaysDeliveryIsUnavailable"
+
+probe "the addon reports the old pre-release version" \
+      src/addon_core.cpp \
+      'const char* const Instance::kVersion = "1.0.0";' \
+      'const char* const Instance::kVersion = "0.1.0";' \
+      "Info_FillsRequiredFields"
+
+# ---- 2026-12-16 stocks portfolio persistence ------------------------------
+probe "stock buy skips its ledger save" \
+      src/features/stocks.cpp \
+      '    total_spent_ = SaturatingTotal(total_spent_, cost);
+    if (!Save()) {' \
+      '    total_spent_ = SaturatingTotal(total_spent_, cost);
+    if (false) {' \
+      "Stocks_WriteFailureRollsBackBuySellAndTick"
+
+probe "stock sell skips its ledger save" \
+      src/features/stocks.cpp \
+      '    realised_ = SaturatingTotal(realised_, proceeds);
+    if (!Save()) {' \
+      '    realised_ = SaturatingTotal(realised_, proceeds);
+    if (false) {' \
+      "Stocks_WriteFailureRollsBackBuySellAndTick"
+
+probe "market tick skips its ledger save" \
+      src/features/stocks.cpp \
+      '    if (!Save()) {
+        *this = before;
+        return false;
+    }' \
+      '    if (false) {
+        *this = before;
+        return false;
+    }' \
+      "Stocks_AdvanceTickPersistsAcrossRestart"
+
+probe "the saved market RNG is not the live one" \
+      src/features/stocks.cpp \
+      '                                kSchema, rng_, total_spent_, realised_, ticker_count_);' \
+      '                                kSchema, 12345u, total_spent_, realised_, ticker_count_);' \
+      "Stocks_AdvanceTickPersistsAcrossRestart"
+
+probe "startup never loads the saved portfolio" \
+      src/features/restoration.cpp \
+      '    stocks_.SetPersistence(services_.persistence);
+    stocks_.Load();' \
+      '    stocks_.SetPersistence(services_.persistence);' \
+      "Stocks_PortfolioRoundTripsAcrossRestart"
+
+probe "a corrupt portfolio does not refuse a trade" \
+      src/features/stocks.cpp \
+      '    if (corrupt_) {
+        r.status = StockStatus::PersistenceFailed;
+        CopyTruncated(r.message, sizeof r.message, "Stock ledger is corrupt; refusing to trade.");
+        return r;
+    }
+    if (quantity <= 0) {' \
+      '    if (false) {
+        r.status = StockStatus::PersistenceFailed;
+        CopyTruncated(r.message, sizeof r.message, "Stock ledger is corrupt; refusing to trade.");
+        return r;
+    }
+    if (quantity <= 0) {' \
+      "Stocks_CorruptLedgerRefusesTrading"
+
+probe "stocks stop retrying the backup after a truncated primary" \
+      src/features/stocks.cpp \
+      '    if (status == ports::ReadStatus::Ok && !from_backup) {
+        std::size_t backup_read = 0;' \
+      '    if (false) {
+        std::size_t backup_read = 0;' \
+      "Stocks_RecoverFromATruncatedPrimary"
 
 # A probe restores the file and touches it, but Ninja may still hold an object
 # built from the mutation if the timestamps are close. The only safe end is a

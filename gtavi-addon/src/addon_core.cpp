@@ -9,7 +9,7 @@ namespace gta6::addon {
 
 const char* const Instance::kId = "com.classicgta.gtavi-restoration";
 const char* const Instance::kName = "Vice Restoration";
-const char* const Instance::kVersion = "0.1.0";
+const char* const Instance::kVersion = "1.0.0";
 
 Instance::~Instance() { TearDown(); }
 
@@ -106,12 +106,12 @@ int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services
         sub_effects_off_ = api_.Subscribe(KEROSENE_EVENT_EFFECTS_OFF, &Instance::OnEffectsOff, this);
         if (subscription_count() != 3) {
             api_.Log(KEROSENE_LOG_WARNING,
-                     "restoration: Kerosene refused an event subscription; some counters will stay "
+                     "restoration: the menu host refused an event subscription; some counters will stay "
                      "at zero");
         }
     } else {
         api_.Log(KEROSENE_LOG_WARNING,
-                 "restoration: this Kerosene has no addon events; spawn/teleport counters stay at "
+                 "restoration: this menu host has no addon events; spawn/teleport counters stay at "
                  "zero");
     }
 

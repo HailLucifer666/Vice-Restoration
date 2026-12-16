@@ -1,0 +1,84 @@
+name: GTA VI addon bug
+description: Something in Vice Restoration for GTA VI 1.0.2.1 did not behave the way it should.
+title: "[bug][gtavi] "
+labels: ["bug", "gta-vi"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing the GTA VI addon. Please never attach GTA game files, save files, or pre-release material.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Load a Story Mode save
+        2. Press F4, open Addons -> Vice Restoration
+        3. Press ...
+    validations:
+      required: true
+
+  - type: input
+    id: game-build
+    attributes:
+      label: Game build
+      description: The GTA VI build you are running. The addon pins 1.0.2.1.
+      placeholder: e.g. 1.0.2.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: host-layer
+    attributes:
+      label: Host layer
+      options:
+        - Vodka
+        - Larp / LarpCity
+        - Other / not sure
+    validations:
+      required: true
+
+  - type: input
+    id: host-menu-version
+    attributes:
+      label: F4 menu host version
+      description: The version shown by your menu host or its release zip.
+      placeholder: e.g. 0.10.2-alpha
+    validations:
+      required: true
+
+  - type: input
+    id: addon-version
+    attributes:
+      label: Vice Restoration version
+      placeholder: e.g. 1.0.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log excerpt
+      description: The last lines of ViceHook.log next to ViceHook.dll (remove any personal paths).
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmations
+      options:
+        - label: I was in Story Mode, not an Online session.
+          required: true
+        - label: I have not attached any game file or pre-release material.
+          required: true

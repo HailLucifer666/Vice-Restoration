@@ -378,9 +378,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = $env:PS_OLD; (Get-I
 set "ASI=%OLD_ASI%"
 set "ALLOW_STALE="
 call :stage "%TESTROOT%\stale-stage"
+set "STALE_CODE=%ERRORLEVEL%"
 set "ASI=%ASI_SAVED%"
 set "ALLOW_STALE=1"
-if not errorlevel 1 (
+if "%STALE_CODE%"=="0" (
     echo [FAIL] selftest: an ASI older than the source was staged
     goto selftest_end
 )
@@ -508,8 +509,9 @@ if errorlevel 1 (
 
 set "ASI=%TESTROOT%\does-not-exist.asi"
 call :stage "%TESTROOT%\missing"
+set "MISSING_CODE=%ERRORLEVEL%"
 set "ASI=%ASI_SAVED%"
-if not errorlevel 1 (
+if "%MISSING_CODE%"=="0" (
     echo [FAIL] selftest: a missing ASI was accepted
     goto selftest_end
 )

@@ -269,6 +269,16 @@ std::string ReadWholeFile(const std::string& path) {
     return out;
 }
 
+// The brand rule: user-facing copy names the host generically (the F4 menu
+// host, your host), never by its product name.
+bool ContainsHostBrand(const std::string& text) {
+    std::string lower = text;
+    for (char& c : lower) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return lower.find("kerosene") != std::string::npos;
+}
+
 void SeedLedger(gta6::features::GarageLedger& garage) {
     garage.RegisterGarage("garage.port_gellhorn", "Port Gellhorn Garage", 100.0f, -200.0f, 30.0f,
                           40.0f, 6, 30000);
@@ -300,6 +310,25 @@ struct LedgerRig {
     std::unique_ptr<gta6::features::GarageLedger> garage;
 };
 
+// A started instance whose in-memory persistence already holds files. Bytes
+// must be in place before Init because startup reads them.
+struct StoredRig {
+    explicit StoredRig(const std::map<std::string, std::string>& files) {
+        world.persistence.files = files;
+        world.services.economy = &economy;
+        world.services.capabilities.economy = true;
+        const int32_t status = instance.Init(&kerosene.api, world.services);
+        (void)status;
+    }
+
+    gta6::features::Restoration& node() { return *instance.restoration(); }
+
+    fake::FakeKerosene kerosene;
+    fake::World world;
+    Economy economy;
+    gta6::addon::Instance instance;
+};
+
 }  // namespace
 
 // ---- identity --------------------------------------------------------------
@@ -311,6 +340,7 @@ TEST(Info_FillsRequiredFields) {
     CHECK_EQ(info.abi_major, static_cast<uint32_t>(KEROSENE_ADDON_ABI_MAJOR));
     CHECK_STR(info.name, "Vice Restoration");
     CHECK_STR(info.id, gta6::addon::Instance::kId);
+    CHECK_STR(info.version, "1.0.0");
 }
 
 TEST(Info_RejectsNullOut) {
@@ -437,6 +467,49 @@ TEST(Branding_ThemeReferencesExist) {
     CHECK(installer.find("holiday_2026=1") != std::string::npos);
 }
 
+// ---- host-neutral brand rule -----------------------------------------------
+
+// User-facing docs, theme metadata and data comments describe the host
+// generically ("F4 menu host", "<host>"). Historical gate records in
+// one-shot-work/ and production/release/ quote raw log lines verbatim and are
+// deliberately outside this guard.
+TEST(Docs_HaveNoHostBrand) {
+    namespace fs = std::filesystem;
+    const fs::path repo = fs::path(GTAVI_SOURCE_DIR).parent_path();
+    std::vector<fs::path> files;
+    auto add_file = [&files](const fs::path& path) {
+        if (fs::is_regular_file(path)) files.push_back(path);
+    };
+    auto add_md_dir = [&files](const fs::path& dir) {
+        if (!fs::is_directory(dir)) return;
+        for (const auto& entry : fs::directory_iterator(dir)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".md") {
+                files.push_back(entry.path());
+            }
+        }
+    };
+    add_file(repo / "README.md");
+    add_file(repo / "CHANGELOG.md");
+    add_md_dir(repo / "docs");
+    add_file(repo / "gtavi-addon" / "README.md");
+    add_md_dir(repo / "gtavi-addon" / "docs");
+    add_file(repo / "gtavi-addon" / "branding" / "README.md");
+    add_file(repo / "gtavi-addon" / "branding" / "vice_neon.ini");
+    add_file(repo / "gtavi-addon" / "data" / "leonida" / "catalogue.csv");
+    add_file(repo / "gtavi-addon" / "data" / "leonida" / "locations.csv");
+
+    // A missing list must not turn the guard into a silent green.
+    CHECK(files.size() >= 10);
+    for (const fs::path& path : files) {
+        const std::string text = ReadWholeFile(path.string());
+        CHECK(!text.empty());
+        if (ContainsHostBrand(text)) {
+            const std::string where = path.filename().string() + " names the host brand";
+            Fail(__FILE__, __LINE__, "Docs_HaveNoHostBrand", where.c_str());
+        }
+    }
+}
+
 // ---- start-up --------------------------------------------------------------
 
 TEST(Init_RefusesNullOrWrongAbi) {
@@ -479,6 +552,14 @@ TEST(Init_CreatesOnePageWithTheDocumentedRows) {
     CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::Info), 5);
     CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::Toggle), 4);
     CHECK_EQ(rig.kerosene.CountKind(fake::ItemKind::List), 2);
+
+    // The brand rule applies to what the menu prints, not only to the docs.
+    for (const fake::ItemRecord& item : rig.kerosene.items) {
+        if (ContainsHostBrand(item.label) || ContainsHostBrand(item.description)) {
+            const std::string where = "page item names the host brand: " + item.label;
+            Fail(__FILE__, __LINE__, "Init_CreatesOnePageWithTheDocumentedRows", where.c_str());
+        }
+    }
 }
 
 TEST(Init_RegistersTickAndThreeEvents) {
@@ -3228,6 +3309,201 @@ TEST(Stocks_TicksAreDeterministicAndNeverGoNonPositive) {
     }
 }
 
+TEST(Stocks_FreshDefaultWhenAbsent) {
+    const std::string root = FreshScratch("stocks_fresh");
+    WiredRig rig(root);
+    auto& st = rig.node().stocks();
+    CHECK_EQ(st.TickerCount(), 3);
+    CHECK_EQ(st.PriceAt(0), 120);
+    CHECK_EQ(st.PriceAt(1), 75);
+    CHECK_EQ(st.PriceAt(2), 240);
+    CHECK_EQ(st.HoldingsAt(0), 0);
+    CHECK_EQ(st.TotalSpent(), 0);
+    CHECK_EQ(st.Realised(), 0);
+    CHECK(!st.corrupt());
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+TEST(Stocks_PortfolioRoundTripsAcrossRestart) {
+    const std::string root = FreshScratch("stocks_roundtrip");
+    int prices_after[3] = {};
+    int buy_price = 0;
+    int sell_price = 0;
+    {
+        WiredRig first(root);
+        CHECK(first.wiring.wallet().AddFunds(100000));
+        auto& st = first.node().stocks();
+        buy_price = st.PriceAt(0);
+        CHECK_EQ(st.Buy(st.SymbolAt(0), 10).status,
+                 gta6::features::StockStatus::Succeeded);
+        st.AdvanceTick();
+        sell_price = st.PriceAt(0);
+        CHECK_EQ(st.Sell(st.SymbolAt(0), 4).status,
+                 gta6::features::StockStatus::Succeeded);
+        CHECK_EQ(st.HoldingsAt(0), 6);
+        prices_after[0] = st.PriceAt(0);
+        prices_after[1] = st.PriceAt(1);
+        prices_after[2] = st.PriceAt(2);
+    }
+
+    WiredRig second(root);
+    auto& st = second.node().stocks();
+    CHECK_EQ(st.TickerCount(), 3);
+    CHECK_EQ(st.HoldingsAt(0), 6);
+    CHECK_EQ(st.PriceAt(0), prices_after[0]);
+    CHECK_EQ(st.PriceAt(1), prices_after[1]);
+    CHECK_EQ(st.PriceAt(2), prices_after[2]);
+    CHECK_EQ(st.TotalSpent(), buy_price * 10);
+    CHECK_EQ(st.Realised(), sell_price * 4);
+    CHECK(!st.corrupt());
+    CHECK_EQ(second.wiring.wallet().Balance(), 100000 - buy_price * 10 + sell_price * 4);
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+TEST(Stocks_RecoverFromATruncatedPrimary) {
+    const std::string root = FreshScratch("stocks_bak");
+    const std::string dir = PrepareDataDir(root);
+    const char* good =
+        "STOCKS_SCHEMA=1\n"
+        "RNG=4242\n"
+        "SPENT=1200\n"
+        "REALISED=300\n"
+        "TICKERS=3\n"
+        "TICKER=LCN1|130|10\n"
+        "TICKER=LCN2|75|0\n"
+        "TICKER=BETA|240|0\n";
+    WriteFixtureFile(dir + "stocks.dat.bak", good);
+    WriteFixtureFile(dir + "stocks.dat", "STOCKS_SCHEMA=1\nRNG=4");
+
+    WiredRig rig(root, false);
+    auto& st = rig.node().stocks();
+    CHECK(!st.corrupt());
+    CHECK_EQ(st.PriceAt(0), 130);
+    CHECK_EQ(st.HoldingsAt(0), 10);
+    CHECK_EQ(st.TotalSpent(), 1200);
+    CHECK_EQ(st.Realised(), 300);
+    // The bad primary must be removed so the next save does not rotate it over
+    // the backup that just saved the portfolio.
+    namespace fs = std::filesystem;
+    CHECK(!fs::exists(fs::path(dir + "stocks.dat")));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(Stocks_CorruptLedgerRefusesTrading) {
+    std::map<std::string, std::string> files;
+    files["stocks.dat"] =
+        "STOCKS_SCHEMA=1\nRNG=not-a-number\nSPENT=0\nREALISED=0\nTICKERS=0\n";
+    StoredRig rig(files);
+    auto& st = rig.node().stocks();
+    CHECK(st.corrupt());
+    rig.economy.cash = 10000;
+
+    const auto buy = st.Buy(st.SymbolAt(0), 10);
+    CHECK_EQ(buy.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK(std::strstr(buy.message, "corrupt") != nullptr);
+    CHECK_EQ(st.HoldingsAt(0), 0);
+    CHECK_EQ(rig.economy.cash, 10000);
+
+    const auto sell = st.Sell(st.SymbolAt(0), 10);
+    CHECK_EQ(sell.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK_EQ(rig.economy.cash, 10000);
+
+    st.AdvanceTick();
+    CHECK_EQ(st.PriceAt(0), 120);
+}
+
+TEST(Stocks_LoadIgnoresUnknownTickersAndKeepsMissingDefaults) {
+    std::map<std::string, std::string> files;
+    files["stocks.dat"] =
+        "STOCKS_SCHEMA=1\nRNG=4242\nSPENT=1200\nREALISED=0\nTICKERS=2\n"
+        "TICKER=LCN1|130|10\n"
+        "TICKER=NOPE|50|5\n";
+    StoredRig rig(files);
+    auto& st = rig.node().stocks();
+    CHECK(!st.corrupt());
+    CHECK_EQ(st.TickerCount(), 3);
+    CHECK_EQ(st.FindTicker("NOPE"), -1);
+    CHECK_EQ(st.PriceAt(0), 130);
+    CHECK_EQ(st.HoldingsAt(0), 10);
+    // Missing rows keep their seeded defaults instead of vanishing.
+    CHECK_EQ(st.PriceAt(1), 75);
+    CHECK_EQ(st.HoldingsAt(1), 0);
+    CHECK_EQ(st.PriceAt(2), 240);
+    CHECK_EQ(st.TotalSpent(), 1200);
+}
+
+TEST(Stocks_WriteFailureRollsBackBuySellAndTick) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    auto& st = rig.node().stocks();
+    const int price0 = st.PriceAt(0);
+    const int price1 = st.PriceAt(1);
+    rig.world.persistence.fail_write_name = "stocks.dat";
+
+    const auto failed_buy = st.Buy(st.SymbolAt(0), 10);
+    CHECK_EQ(failed_buy.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK(std::strstr(failed_buy.message, "could not be saved") != nullptr);
+    CHECK_EQ(st.HoldingsAt(0), 0);
+    CHECK_EQ(st.TotalSpent(), 0);
+    CHECK_EQ(rig.economy.cash, 10000);
+    CHECK_EQ(rig.economy.refund_calls, 1);
+
+    st.AdvanceTick();
+    CHECK_EQ(st.PriceAt(0), price0);
+    CHECK_EQ(st.PriceAt(1), price1);
+
+    rig.world.persistence.fail_write_name.clear();
+    CHECK_EQ(st.Buy(st.SymbolAt(0), 10).status,
+             gta6::features::StockStatus::Succeeded);
+    const int cash_after_buy = rig.economy.cash;
+
+    rig.world.persistence.fail_write_name = "stocks.dat";
+    const auto failed_sell = st.Sell(st.SymbolAt(0), 10);
+    CHECK_EQ(failed_sell.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK(std::strstr(failed_sell.message, "could not be saved") != nullptr);
+    CHECK_EQ(st.HoldingsAt(0), 10);
+    CHECK_EQ(st.Realised(), 0);
+    CHECK_EQ(rig.economy.cash, cash_after_buy);
+    CHECK_EQ(rig.economy.spend_calls, 3);  // buy, failed buy, sell reversal
+    CHECK_EQ(rig.economy.credit_calls, 1);
+}
+
+TEST(Stocks_AdvanceTickPersistsAcrossRestart) {
+    const std::string root = FreshScratch("stocks_tick");
+    int expected[3] = {};
+    {
+        WiredRig first(root);
+        auto& st = first.node().stocks();
+        st.AdvanceTick();
+        st.AdvanceTick();
+        expected[0] = st.PriceAt(0);
+        expected[1] = st.PriceAt(1);
+        expected[2] = st.PriceAt(2);
+    }
+
+    WiredRig second(root);
+    auto& st = second.node().stocks();
+    CHECK_EQ(st.PriceAt(0), expected[0]);
+    CHECK_EQ(st.PriceAt(1), expected[1]);
+    CHECK_EQ(st.PriceAt(2), expected[2]);
+
+    // The RNG state is persisted too: one more tick matches a mirror that ran
+    // three ticks from the same seed.
+    st.AdvanceTick();
+    Rig mirror;
+    mirror.node().stocks().AdvanceTick();
+    mirror.node().stocks().AdvanceTick();
+    mirror.node().stocks().AdvanceTick();
+    CHECK_EQ(st.PriceAt(0), mirror.node().stocks().PriceAt(0));
+    CHECK_EQ(st.PriceAt(1), mirror.node().stocks().PriceAt(1));
+    CHECK_EQ(st.PriceAt(2), mirror.node().stocks().PriceAt(2));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
 // ---- production wiring (the seam that was missing) -------------------------
 
 TEST(Wiring_InstallsRealPersistenceAndWallet) {
@@ -3629,6 +3905,12 @@ TEST(Init_BuyVehicleSaysDeliveryIsUnavailable) {
     if (item != nullptr) {
         CHECK(item->kind == fake::ItemKind::List);
         CHECK(item->description.find("vehicles.txt was not found") != std::string::npos);
+    }
+    for (const fake::ItemRecord& rec : kerosene.items) {
+        if (ContainsHostBrand(rec.label) || ContainsHostBrand(rec.description)) {
+            const std::string where = "page item names the host brand: " + rec.label;
+            Fail(__FILE__, __LINE__, "Init_BuyVehicleSaysDeliveryIsUnavailable", where.c_str());
+        }
     }
 }
 

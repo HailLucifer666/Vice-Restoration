@@ -39,6 +39,13 @@ Restoration::Restoration(ports::Services services)
       blackjack_(services),
       stocks_(services) {
     SeedCatalogue();
+
+    // The tickers seeded above are the known market catalogue. A saved
+    // portfolio now overrides each known symbol's price and holdings and
+    // restores the RNG and totals. Loading after seeding (never before) is what
+    // keeps a restart from resetting saved holdings back to the seed prices.
+    stocks_.SetPersistence(services_.persistence);
+    stocks_.Load();
 }
 
 void Restoration::SeedCatalogue() {

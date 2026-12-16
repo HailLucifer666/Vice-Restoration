@@ -1,6 +1,6 @@
-# Vice Restoration (GTA VI Kerosene addon)
+# Vice Restoration (GTA VI F4-menu addon)
 
-A Kerosene addon for GTA VI (Xbox Series build 1.0.2.1) running under Larp.
+An F4 menu addon for GTA VI (Xbox Series build 1.0.2.1) running under Larp or Vodka.
 It is a C++ rewrite of the gameplay systems in the GTA V overhaul in this repo —
 car theft, wanted/heat, pocket arsenal, garages, personal vehicle, insurance, the
 car shop, properties, taxi, dispatch, stocks — rebuilt against the GTA VI native
@@ -18,17 +18,18 @@ reason rather than half-working, and both are recorded in the contract.
 
 | What | State |
 |---|---|
+| Addon version | 1.0.0 |
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 198 tests, 2477 checks |
-| Mutation probes proving the suite can fail | 89 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
-| Kerosene page | Vice Restoration — 41 rows across 9 sections, 2 lists |
+| Headless test suite | 206 tests, 2563 checks |
+| Mutation probes proving the suite can fail | 99 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
+| Menu page | Vice Restoration — 41 rows across 9 sections, 2 lists |
 | Menu theme | Vice Neon pack in [`branding/`](branding/README.md): own banner, logo, background and palette; host marks turned off |
 | Car Theft | wired to real natives |
 | Wanted + Pay 'n' Spray | wired; decay clears only (no setter exists) |
 | Garages + insurance ledger | logic, persistence and reconciliation complete |
 | Personal-vehicle delivery | wired: model keys, road-node position and the node's heading; the spawn itself awaits its first live run |
 | Blackjack | complete rules, 3:2 naturals, push and bust |
-| Stocks | buy/sell/tick, deterministic prices |
+| Stocks | buy/sell/tick, deterministic prices, persisted portfolio (`stocks.dat`) |
 | Arsenal bulk grant / equip-allow | **blocked: natives absent on 1.0.2.1** |
 | Game seams wired | 6 of 8 |
 
@@ -41,7 +42,7 @@ reason rather than half-working, and both are recorded in the contract.
 | bulk give-weapon-by-hash | absent | Pocket Arsenal cannot grant |
 | `IS_CUTSCENE_ACTIVE`, `IS_PAUSE_MENU_ACTIVE` | absent | those gates cannot run |
 | `NETWORK_IS_SESSION_STARTED` | absent | Online treated as offline (documented assumption) |
-| ViceHook `spawnVehicle` script-program lookup | Kerosene documents it failing on some 1.0.2.1 builds and ships its own replacement | a delivery may be refused; the log names the cause and the player is told the engine refused it |
+| ViceHook `spawnVehicle` script-program lookup | The menu host documents it failing on some 1.0.2.1 builds and ships its own replacement | a delivery may be refused; the log names the cause and the player is told the engine refused it |
 
 Every primitive the addon expects is enumerated in `game::NativeGaps` and
 logged at startup as `N/11 native gaps` (10/11 today: `SET_MAX_WANTED_LEVEL`
@@ -53,22 +54,22 @@ against the bundled header. Nothing fails silently.
 ```
 gtavi-addon/
 ├── src/
-│   ├── addon.cpp            the three Kerosene exports (thin shell)
+│   ├── addon.cpp            the three addon exports (thin shell)
 │   ├── addon_core.cpp       lifecycle: init, re-init, teardown
 │   ├── data/                model keys: MurmurHash3 + vehicles.txt parser
-│   ├── features/            pure behaviour — no Kerosene, no ViceHook
-│   ├── kerosene/            adapter over KeroseneApiV1 + the page layout
+│   ├── features/            pure behaviour — no menu host, no ViceHook
+│   ├── <host>/              adapter over the host addon API table + the page layout
 │   ├── game/                the only place ViceHook is included
 │   └── ports/services.h     the eight game seams the behaviour talks to
-├── tests/                   fake Kerosene table + the behavioural suite
-├── include/                 pinned copy of kerosene_addon.h
+├── tests/                   fake host API table + the behavioural suite
+├── include/                 pinned host addon interface header (MIT)
 ├── third_party/vicehook/    pinned ViceHook SDK (headers + .def)
 └── cmake/                   toolchain, build, test, mutation probes
 ```
 
-The rule that makes testing possible: `src/features` and `src/kerosene` may not
-include ViceHook. Only `src/game` does. The tests link `restoration_core`, which
-contains none of it.
+The rule that makes testing possible: `src/features` and the host-adapter layer
+(`src/<host>`) may not include ViceHook. Only `src/game` does. The tests link
+`restoration_core`, which contains none of it.
 
 ## Build
 
@@ -103,7 +104,7 @@ Two consequences worth knowing:
 
 See [`docs/DEPLOY.md`](docs/DEPLOY.md). Short version: run
 `cmake\deploy.bat`, then `cmake\deploy.bat --install "<...>\Larp\mods" --yes`
-(the folder holding `Kerosene.asi`, not the Larp root). It copies the ASI
+(the `mods` folder holding the menu host's `.asi` and `ViceHook.dll`, not the Larp root). It copies the ASI
 **and** `locations.csv`/`catalogue.csv` and verifies their hashes; the ASI
 alone leaves the garage and shop disabled. Install the theme with
 `branding\install-branding.ps1` (game closed). Then press **Insert** in game.
@@ -111,6 +112,6 @@ alone leaves the garage and shop disabled. Install the theme with
 ## Licences
 
 `third_party/vicehook` is the ViceHook SDK, redistributed under its own licence —
-see `LICENSE` and `NOTICE.md` there. `include/kerosene_addon.h` is Kerosene's
-addon ABI, MIT, by NaVAWU. This project's own code follows the parent repo's
+see `LICENSE` and `NOTICE.md` there. The addon interface header in `include/` is
+the host's addon ABI, MIT, by NaVAWU. This project's own code follows the parent repo's
 GPL-3.0.

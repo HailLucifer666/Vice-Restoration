@@ -293,3 +293,26 @@ logged (addon data folder still only `catalogue.csv` + `locations.csv`), so
 (merge commit, not squash), tagged `good-2026-12-16`, pushed to `origin` on
 the operator's go-ahead.
 
+
+---
+
+## v1.0.0 launch and reliability — 2026-12-16
+
+Coding complete on stacked branches off `docs/vice-restoration-readme` (`83934fb`):
+repo rename + brand-neutral docs/copy (host described as "your F4 menu host" /
+`<host>`; `Docs_HaveNoHostBrand` guard), version 1.0.0 + `CHANGELOG.md`,
+stocks portfolio persistence (`stocks.dat`, `.bak` recovery, corrupt refusal,
+buy/sell/tick rollback), player installer (`install.ps1` / `Install.cmd`,
+`-SkipTheme`, `-SelfTest`), release zip packager (`cmake\package.bat`),
+addon CI (`.github/workflows/addon.yml`), GTA VI bug template and PR template
+updates.
+
+Evidence: `cmake\test.bat` 206/206 (2563 checks); `sh cmake/mutation-probe.sh`
+99/99 caught, 0 missed; `cmake\deploy.bat --self-test` PASS; `install.ps1 -SelfTest`
+PASS; release ASI `4821584706d12a4be3347c8c7baeb9bc7272573802037ee35275ef557c02ba7f`
+(362,496 bytes); `ViceRestoration-v1.0.0.zip`
+`59a76f67197997c909b31e2be85d2167be0ca638d00a417d4ed39c0e84568154`
+(449,541 bytes); C# `.\build.ps1` 136/136.
+
+**Live two-launch acceptance: NOT RUN.** The `observed:1`–`observed:6` lines
+above remain empty until the operator plays the six steps on the v1.0.0 build.

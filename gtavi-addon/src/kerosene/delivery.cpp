@@ -163,7 +163,7 @@ bool DeliveryCoordinator::PostPersonalVehicle() {
         task->canceled.store(true);
         task->Release();  // coordinator's reference
         task->Release();  // never-queued job's reference
-        Notify("Delivery unavailable: Kerosene refused the worker job.");
+        Notify("Delivery unavailable: the menu host refused the worker job.");
         return false;
     }
 

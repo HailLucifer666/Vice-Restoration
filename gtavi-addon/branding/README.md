@@ -1,9 +1,9 @@
 # Vice Restoration branding
 
-The F4 menu is Kerosene's, so its header, palette and backgrounds can only be
-changed where Kerosene supports it: a theme file plus images under
-`mods\Kerosene\themes\`. This folder is that theme, drawn from scratch so the
-menu does not read as stock Kerosene.
+The F4 menu belongs to the menu host, so its header, palette and backgrounds
+can only be changed where the host supports it: a theme file plus images under
+`mods\<host>\themes\`. This folder is that theme, drawn from scratch so the
+menu does not read as the host's stock look.
 
 | File | Purpose |
 | --- | --- |
@@ -18,10 +18,10 @@ menu does not read as stock Kerosene.
 
 The theme explicitly turns off every remaining host mark: `show_site = 0`,
 `show_version = 0`, `page_title_images = 0`, and `logo_image` points at our
-wordmark lockup. That is what removes the Kerosene logo, `kerosene.gg`, its
+wordmark lockup. That is what removes the host logo, its site URL, its
 version string and its stylised page-title art.
 
-Header layout note: Kerosene stretches `banner_image` across the full menu
+Header layout note: the menu host stretches `banner_image` across the full menu
 width (menu 0.25 of window width by default, header 0.088 of window height:
 about 5.2:1 on 16:9) and then draws `logo_image` **centred** at 70% of the
 header height. All text must live in `logo_image`, never in `banner_image`, or
@@ -31,7 +31,7 @@ the header's real aspect so the sun stays round instead of showing as an oval.
 
 ## Install
 
-Close the game first; the script refuses a locked `Kerosene.asi` because the
+Close the game first; the script refuses a locked menu host `.asi` because the
 menu writes `settings.ini` while it runs.
 
 ```powershell
@@ -41,26 +41,26 @@ powershell -ExecutionPolicy Bypass -File branding\install-branding.ps1 "F:\GTA V
 powershell -ExecutionPolicy Bypass -File branding\install-branding.ps1 "F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods"
 ```
 
-It copies `vice_neon.ini` and `vice_neon\` into `Kerosene\themes\`, hash-verifies
+It copies `vice_neon.ini` and `vice_neon\` into `<host>\themes\`, hash-verifies
 every copy, backs up any previous pack under `themes\branding-backup-<stamp>\`,
 then writes `theme_file = vice_neon.ini` and `holiday_2026=1` into
-`Kerosene\settings.ini` (previous file kept as `settings.ini.bak`).
+`<host>\settings.ini` (previous file kept as `settings.ini.bak`).
 
-`holiday_2026=1` is required on Kerosene 0.10.2: its settings loader forces the
+`holiday_2026=1` is required on menu host 0.10.2: its settings loader forces the
 built-in Christmas accent when that key is absent, *after* reading
-`theme_file`, so a fresh install silently falls back to Kerosene's own banner
-and palette. Kerosene writes that key when its own settings are saved; the
+`theme_file`, so a fresh install silently falls back to the host's own banner
+and palette. The host writes that key when its own settings are saved; the
 installer now writes it up front.
 
-The addon page itself is named by the ASI (`src/addon_core.cpp` `kName` and
-`src/kerosene/pages.h` `kPageTitle`), both **Vice Restoration**; no theme can
-rename those.
+The addon page itself is named by the ASI (`kName` in `src/addon_core.cpp` and
+`kPageTitle` in the page layout header), both **Vice Restoration**; no theme
+can rename those.
 
 ## Activate
 
 The next launch should open already branded. If the header still looks stock,
 pick it once: **Menu Settings → Accent Color → Vice Neon** (use **Reload
-Themes** if it is not listed). `theme_file` is an internal Kerosene key, so the
+Themes** if it is not listed). `theme_file` is an internal host key, so the
 in-game picker is the documented fallback; a screenshot, not the script's exit
 code, is the proof.
 
@@ -69,10 +69,10 @@ within a second, so art can be tuned with the game running.
 
 ## Rollback
 
-Delete `Kerosene\themes\vice_neon.ini` and `Kerosene\themes\vice_neon\`, then
-restore `Kerosene\settings.ini.bak`. A previous pack (including the old
+Delete `<host>\themes\vice_neon.ini` and `<host>\themes\vice_neon\`, then
+restore `<host>\settings.ini.bak`. A previous pack (including the old
 single-file banner, if one was installed) is in `branding-backup-<stamp>\`.
-Kerosene's own `banner.png` is never touched.
+The host's own `banner.png` is never touched.
 
 ## Regenerate the art
 
@@ -84,7 +84,7 @@ The PNGs are committed, so a normal install never needs this. Re-run it after a
 name or palette change, inspect the banner, and commit both the script and its
 output.
 
-## After a Kerosene update
+## After a menu host update
 
 An update that replaces `themes\` removes the pack, and a replaced
 `settings.ini` forgets `theme_file`. Re-run the installer. The pack lives in
