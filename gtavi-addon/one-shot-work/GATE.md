@@ -1,35 +1,38 @@
 # GATE — release readiness (red-team hardening pass)
 
-Date: 2026-12-15
+Date: 2026-12-15; release re-check and push: 2026-12-16
 Branch: `leonida/9-redteam-fixes`, based on `leonida/8-gate-fixes` at `937caf4`.
 Previous gate record archived at `one-shot-work/archive/GATE-2026-12-12.md`.
 
-**Verdict: PASS WITH NOTES — every headless/code gate is green; the live
-two-launch acceptance has not been run.**
+**Verdict: PASS WITH NOTES — every headless/code gate is green; a 3 h 36 min
+live session on Vodka 0.7.5 ran clean with the Vice Neon theme applied; the
+scripted two-launch acceptance (`observed:1`–`observed:6`) has not been run.**
 
 | # | Item | Result | Evidence |
 |---|---|---|---|
 | G1 | Deliverable files exist | PASS | `src/kerosene/delivery.{h,cpp}`, `src/addon_core.cpp`, `src/features/garage.cpp`, `src/features/wallet.cpp`, `src/features/blackjack.cpp`, `src/features/stocks.cpp`, `src/data/*`, `src/game/*`, `cmake/deploy.bat`, tests; ASI = 358,400 bytes |
 | G2 | Release build succeeds | PASS | `cmake\build.bat` → `build\dist\GTAVI-Restoration.asi` |
-| G3 | Headless test suite | PASS | `cmake\test.bat` → **198/198 tests passed (2473 checks)** |
+| G3 | Headless test suite | PASS | `cmake\test.bat` → **198/198 tests passed (2477 checks)** |
 | G4 | Mutation probes | PASS | `sh cmake/mutation-probe.sh` → **probes caught: 89, missed: 0**, final suite green |
 | G5 | Deploy self-test | PASS | `cmake\deploy.bat --self-test` exit 0: sentinel kept, repeat ok, tamper caught, wrong root, half root, backup failure, apostrophe path, rollback verification, missing input refused |
 | G6 | Exports | PASS | `dumpbin -exports`: exactly `kerosene_addon_info`, `kerosene_addon_init`, `kerosene_addon_shutdown` |
 | G7 | Dependents | PASS | `dumpbin -dependents`: exactly `ViceHook.dll`, `KERNEL32.dll` |
 | G8 | Staged artefact matches build | PASS | `cmake\deploy.bat` staged manifest and files match `build\dist` byte for byte (`cmp` identical) |
-| G9 | Live two-launch acceptance | **NOT RUN** | Requires operator install + game launch; `observed:1`–`observed:6` in `PROGRESS.md` remain empty |
-| G10 | Merge / tag / push | **NOT DONE** | Operator click required |
+| G9 | Live two-launch acceptance | **PARTIAL** | 2026-12-16 live session under Vodka 0.7.5 (release ASI `3c18c708…` in VODKA-073): 02:10:59→05:46:58 (3 h 36 min), init clean at 02:14:02, `theme: Vice Neon (vice_neon.ini) applied` at 02:15:03, 0 error lines; no addon page action logged, so `observed:1`–`observed:6` stay empty |
+| G10 | Merge / tag / push | **DONE** 2026-12-16 | `main` merged with `leonida/9-redteam-fixes` (merge commit, not squash), tag `good-2026-12-16`, pushed `main` + tag to `origin` on the operator's go-ahead |
 
 ## Artefacts
 
 | File | SHA-256 |
 | --- | --- |
-| `build\dist\GTAVI-Restoration.asi` | `3c18c708ddc39a3b4a6a1440b58c409c8b347eeba2f6a8e349c60d67d1027455` |
+| `build\dist\GTAVI-Restoration.asi` (post-probe re-link, 2026-12-16) | `bcfde5dfa0c74b4db6700645b50fa2d1eb57b3b6ce5d5e7ee317c22d286a23ce` |
+| `build\dist\GTAVI-Restoration.asi` (live-tested link, 2026-12-15) | `3c18c708ddc39a3b4a6a1440b58c409c8b347eeba2f6a8e349c60d67d1027455` |
 | `locations.csv` | `788bdde254d94f8a8d92898b65f523f66ec0fdf332b01336037d8dd84dd0de67` |
 | `catalogue.csv` | `77caaf11a3abb49e3ca9998a03c7b463b272617ee38e622f11480cbe65e30de6` |
 
 The ASI hash is per-link (the PE carries a timestamp), not a reproducible
-build identity. Exports and dependents were read from this built file.
+build identity; the two ASI hashes differ in 4 timestamp bytes only (same
+source). Exports and dependents were read from the current built file.
 
 ## Red-team findings disposed
 
@@ -46,7 +49,7 @@ build identity. Exports and dependents were read from this built file.
 | 9 | Build/native safety, stack buffers, parser bounds | Fixed: pinned 1.0.2.1 build gate and no-services refusal; `nativeExists`/null-result guard; heap buffers for all three loaders; strict file/line/category bounds; 47-byte token cap; tests/probes |
 | 10 | Dealer natural rule + `SetMaxWantedLevel` no-op | Fixed: `ResolveOutcome` resolves naturals before totals; adapter calls `PLAYER::SET_MAX_WANTED_LEVEL`; tests |
 | 11 | Save Current accepts unknown/duplicate models | Fixed: requires `ModelKnown`; rejects duplicate models; menu copy no longer says Clone; tests |
-| 12 | Tests give false confidence and docs disagree | Fixed: queued-job fake, active-subscription/handle counters, real integration/re-init tests; README/contract/PROGRESS/GATE now agree at 198/2473/89 |
+| 12 | Tests give false confidence and docs disagree | Fixed: queued-job fake, active-subscription/handle counters, real integration/re-init tests; README/contract/PROGRESS/GATE now agree at 198/2477/89 |
 | 13 | Deploy rollback can lose old payload; quoting | Fixed: back up before touching destination, fail closed on backup errors, environment-passed PowerShell paths, per-file rollback hash verification; self-tests for blocked backup, apostrophe path, rollback |
 
 ## Not covered / remaining
@@ -60,8 +63,32 @@ build identity. Exports and dependents were read from this built file.
 - Live game behaviour: `WaitForModel`/`spawnVehicle`, road-node heading, handle
   recycling across deaths, Kerosene worker stack and job cancellation remain
   live facts. The two-launch acceptance is the instrument.
-- The install into `F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods` and
-  `F:\GTA VI\VODKA-073\mods` is not performed by this gate; `F:\GTA VI\...` has
-  not been modified.
-- No merge to `main`, tag, or push has been done; that needs the operator's
-  explicit click.
+- Installs: `F:\GTA VI\VODKA-073\mods` holds the release source (ASI
+  `3c18c708…`, the live-tested link); `F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods`
+  still holds the older `1a97401c…` ASI. Not changed by this gate.
+- Merge to `main`, tag `good-2026-12-16` and push to `origin` were done on
+  2026-12-16 on the operator's go-ahead ("Run release readiness check gate and
+  if pass push"). Verified note: `git push` included the 6 earlier `main`
+  commits that had never been pushed.
+
+## Release re-check — 2026-12-16
+
+Executed on `658191e` (tree unchanged since the red-team pass; the probe suite
+touches all sources, so the ASI was re-linked before staging):
+
+- `cmake\build.bat` → `build\dist\GTAVI-Restoration.asi`, 358,400 bytes,
+  `bcfde5df…6a23ce`. `cmp -l` against the live-tested `3c18c708…` copy shows
+  4 bytes differ (PE link-timestamp fields only; same source).
+- `cmake\test.bat` → **198/198 tests passed (2477 checks)** (4 branding
+  geometry checks added by `658191e`).
+- `sh cmake/mutation-probe.sh` → **probes caught: 89, missed: 0**, final suite
+  green, exit 0.
+- `cmake\deploy.bat --self-test` → PASS, exit 0. `cmake\deploy.bat` → staged,
+  manifest `bcfde5df…` + CSVs; `cmp` stage vs dist identical.
+- `dumpbin -exports` = exactly `kerosene_addon_info` / `kerosene_addon_init` /
+  `kerosene_addon_shutdown`; `-dependents` = `ViceHook.dll`, `KERNEL32.dll`.
+- Live session (Vodka 0.7.5, `VODKA-073\mods` ASI `3c18c708…`): 02:10:59 →
+  05:46:58 (3 h 36 min). Init clean at 02:14:02; `theme: Vice Neon
+  (vice_neon.ini) applied` at 02:15:03, no `banner.png loaded` fallback;
+  0 error/panic/fatal/failure lines. No addon page action was logged
+  (`observed:1`–`observed:6` stay empty).

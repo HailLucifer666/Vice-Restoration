@@ -250,7 +250,7 @@ All 13 audit findings were addressed in one commit per slice:
 
 Evidence on the final tree:
 
-- `cmake\test.bat`: **198/198 tests passed (2473 checks)**.
+- `cmake\test.bat`: **198/198 tests passed (2477 checks)**.
 - `sh cmake/mutation-probe.sh`: **probes caught: 89, missed: 0**, final suite green.
 - `cmake\deploy.bat --self-test`: **PASS** (backup failure, apostrophe path, rollback verification and all prior cases).
 - Release ASI: `build\dist\GTAVI-Restoration.asi`, 358,400 bytes, SHA-256
@@ -277,6 +277,19 @@ Christmas accent whenever `holiday_2026` is absent, and a hand-installed
 own settings are saved. Fixed in `branding\install-branding.ps1`, both installed
 `settings.ini` files now carry `holiday_2026=1`, and
 `Branding_ThemeReferencesExist` pins the installer line. `cmake\test.bat`:
-198/198 (2473 checks). The next launch should log `theme: Vice Neon
+198/198 (2477 checks). The next launch should log `theme: Vice Neon
 (vice_neon.ini) applied` when the menu opens.
+
+### Release check and 3 h 36 min play session — 2026-12-16
+
+Gate re-run on `658191e`: 198/198 (2477 checks), 89/89 probes caught, deploy
+self-test PASS, `cmake\deploy.bat` stage manifest `bcfde5df…6a23ce` equals
+dist, exports/dependents unchanged. Live under Vodka 0.7.5 (`VODKA-073\mods`
+ASI `3c18c708…`, same source): 02:10:59 → 05:46:58, init clean at 02:14:02,
+`theme: Vice Neon (vice_neon.ini) applied` at 02:15:03 with no `banner.png
+loaded` fallback, 0 error lines across the session. No addon page action was
+logged (addon data folder still only `catalogue.csv` + `locations.csv`), so
+`observed:1`–`observed:6` above remain empty. `main` merged `leonida/9-redteam-fixes`
+(merge commit, not squash), tagged `good-2026-12-16`, pushed to `origin` on
+the operator's go-ahead.
 
