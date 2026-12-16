@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Vice Restoration (GTA VI addon) guide
+    url: https://github.com/HailLucifer666/Vice-Restoration/blob/main/gtavi-addon/README.md
+    about: Requirements, known limits on GTA VI 1.0.2.1, and addon build instructions.
+  - name: Deploy and troubleshooting guide
+    url: https://github.com/HailLucifer666/Vice-Restoration/blob/main/gtavi-addon/docs/DEPLOY.md
+    about: Install steps, log lines to look for, and rollback.

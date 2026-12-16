@@ -1,0 +1,48 @@
+name: addon
+
+on:
+  push:
+    paths:
+      - 'gtavi-addon/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - '.github/workflows/addon.yml'
+  pull_request:
+    paths:
+      - 'gtavi-addon/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - '.github/workflows/addon.yml'
+
+concurrency:
+  group: addon-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  addon:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Run addon tests
+        shell: cmd
+        run: gtavi-addon\cmake\test.bat
+
+      - name: Build the ASI
+        shell: cmd
+        run: gtavi-addon\cmake\build.bat
+
+      - name: Deploy self-test
+        shell: cmd
+        run: gtavi-addon\cmake\deploy.bat --self-test
+
+      - name: Installer self-test
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File gtavi-addon\install.ps1 -SelfTest
