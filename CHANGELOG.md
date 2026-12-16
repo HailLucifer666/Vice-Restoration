@@ -59,6 +59,18 @@ GTA VI 1.0.2.1.
   a fresh install is not replaced by the host's holiday accent.
 - **Weapon equip ban** — stop banning all weapon equipping after interior
   visits (equip-allow writes are never false).
+- **Post-release audit fixes** (2026-12-16, replaced build): stock
+  cost/proceeds/portfolio math uses 64-bit arithmetic with ceiling and
+  share-cap guards; a `stock_trade.dat` intent journal reconciles interrupted
+  trades on load; the wallet gains `ReverseCredit` and saturation-aware
+  refund/reversal counter restoration; stored `RNG=0` is rejected as corrupt;
+  Sell reports a wallet refusal accurately; README/contract control-byte
+  corruption removed and guarded by `Docs_HaveNoControlCharacters`; the exact
+  `kerosene_addon_init` log line and `GTAVI_KEROSENE_LOCATIONS` variable are
+  documented and allowlisted in the brand guard; the installer backs up and
+  restores a partial payload and `-SkipTheme` no longer requires a `themes`
+  folder; addon CI watches `docs/**`; `toolchain-env.bat` names missing
+  standard-environment tools clearly.
 
 ### Known limits on build 1.0.2.1
 
