@@ -92,3 +92,28 @@ touches all sources, so the ASI was re-linked before staging):
   (vice_neon.ini) applied` at 02:15:03, no `banner.png loaded` fallback;
   0 error/panic/fatal/failure lines. No addon page action was logged
   (`observed:1`–`observed:6` stay empty).
+
+---
+
+## v1.0.0 launch and reliability gate — 2026-12-16
+
+Stacked branches off `docs/vice-restoration-readme` (`83934fb`): repo rename and
+brand-neutral docs (`slice0`/`slice1`), version 1.0.0 + CHANGELOG (`slice2`),
+stocks portfolio persistence (`slice3`), player installer + release zip
+(`slice4`), addon CI + toolchain detection (`slice5`), records (`slice6`).
+The live six-step two-launch acceptance remains **NOT RUN**; `observed:1`–`observed:6`
+above stay empty until the operator plays.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Headless tests | PASS | `cmake\test.bat` → **206/206 tests passed (2563 checks)** |
+| Mutation probes | PASS | `sh cmake/mutation-probe.sh` → **probes caught: 99, missed: 0**, final suite green (exit 0). A prior full run hit two transient Windows `LNK1104` link locks; both probes were re-run and caught, then the full suite re-ran 99/0. |
+| Release build | PASS | `cmake\build.bat` → `build\dist\GTAVI-Restoration.asi`, 362,496 bytes, SHA-256 `4821584706d12a4be3347c8c7baeb9bc7272573802037ee35275ef557c02ba7f` |
+| Deploy self-test and stage | PASS | `cmake\deploy.bat --self-test` PASS; `cmake\deploy.bat` staged; manifest: ASI `4821584706d12a4be3347c8c7baeb9bc7272573802037ee35275ef557c02ba7f`, `locations.csv` `ef01241de696fe373d269852182bb1f90f6a01de0367daa97be24a6dd0b5e501`, `catalogue.csv` `ab3e4051fe4a696c1014b475d2fb963d51c610a970abd73c0c8f8262973c3d68`; stage and dist hashes identical |
+| Installer | PASS | `install.ps1 -SelfTest` PASS; from unzipped final zip PASS; manual install against a copy of `F:\GTA VI\VODKA-073\mods` PASS (copy + hashes, theme settings; original untouched) |
+| Release zip | PASS | `cmake\package.bat` → `build\release\ViceRestoration-v1.0.0.zip`, 449,541 bytes, SHA-256 `59a76f67197997c909b31e2be85d2167be0ca638d00a417d4ed39c0e84568154` |
+| Exports / dependents | PASS | `dumpbin -exports`: exactly `kerosene_addon_info`, `kerosene_addon_init`, `kerosene_addon_shutdown`; `-dependents`: `ViceHook.dll`, `KERNEL32.dll` |
+| Brand guard | PASS | `Docs_HaveNoHostBrand` and the page item checks green; `grep -ri kerosene` over the user-facing docs set returns nothing |
+| Legacy C# suite | PASS | `.\build.ps1` → **136 passed, 0 failed** |
+| Addon CI | PASS | `.github/workflows/addon.yml` run `49801767935` on `v1/slice5-addon-ci`: tests, build, deploy self-test, installer self-test all green |
+| Merge / tag / push / release | after this record | one `--no-ff` merge into `main`, annotated tag `v1.0.0`, push `main` + tag to `https://github.com/HailLucifer666/Vice-Restoration.git`, GitHub Release with the zip |

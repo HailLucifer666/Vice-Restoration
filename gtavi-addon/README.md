@@ -20,8 +20,8 @@ reason rather than half-working, and both are recorded in the contract.
 |---|---|
 | Addon version | 1.0.0 |
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 198 tests, 2477 checks |
-| Mutation probes proving the suite can fail | 89 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
+| Headless test suite | 206 tests, 2563 checks |
+| Mutation probes proving the suite can fail | 99 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
 | Menu page | Vice Restoration — 41 rows across 9 sections, 2 lists |
 | Menu theme | Vice Neon pack in [`branding/`](branding/README.md): own banner, logo, background and palette; host marks turned off |
 | Car Theft | wired to real natives |
@@ -29,7 +29,7 @@ reason rather than half-working, and both are recorded in the contract.
 | Garages + insurance ledger | logic, persistence and reconciliation complete |
 | Personal-vehicle delivery | wired: model keys, road-node position and the node's heading; the spawn itself awaits its first live run |
 | Blackjack | complete rules, 3:2 naturals, push and bust |
-| Stocks | buy/sell/tick, deterministic prices |
+| Stocks | buy/sell/tick, deterministic prices, persisted portfolio (`stocks.dat`) |
 | Arsenal bulk grant / equip-allow | **blocked: natives absent on 1.0.2.1** |
 | Game seams wired | 6 of 8 |
 

@@ -14,8 +14,8 @@
     <img src="docs/media/badges/vi-release.svg" alt="release: v1.0.0" height="28">
     <img src="docs/media/badges/vi-game.svg" alt="game: GTA VI 1.0.2.1" height="28">
     <img src="docs/media/badges/vi-host.svg" alt="tested on: Larp + Vodka" height="28">
-    <img src="docs/media/badges/vi-tests.svg" alt="addon tests: 198/198" height="28">
-    <img src="docs/media/badges/vi-probes.svg" alt="probes: 89/89 caught" height="28">
+    <img src="docs/media/badges/vi-tests.svg" alt="addon tests: 206/206" height="28">
+    <img src="docs/media/badges/vi-probes.svg" alt="probes: 99/99 caught" height="28">
     <img src="docs/media/badges/license.svg" alt="license: GPL-3.0" height="28">
   </p>
 </div>
@@ -165,9 +165,11 @@ this project builds against; edit its `MSVC_ROOT`/`SDK_ROOT` if your paths diffe
 
 | Check | Result |
 | --- | --- |
-| Headless test suite | **198/198 tests (2,477 checks)** — behaviour, persistence, page layout, branding contract |
-| Mutation probes | **89/89 caught** — each guard broken on purpose, watched red, restored green |
+| Headless test suite | **206/206 tests (2,563 checks)** — behaviour, persistence, page layout, branding contract, brand rule |
+| Mutation probes | **99/99 caught** — each guard broken on purpose, watched red, restored green |
 | Deploy self-test | **PASS** — staging, tamper detection, wrong-root refusal, backup/rollback |
+| Installer self-test | **PASS** — copy + hashes, missing-host-file refusal, locked refusal, theme settings write, `-SkipTheme` |
+| Addon CI | green on `windows-latest`: `cmake	est.bat`, `cmakeuild.bat`, `cmake\deploy.bat --self-test`, `install.ps1 -SelfTest` |
 | ASI contract | exports exactly the three addon entry points (`info`/`init`/`shutdown`); depends only on `ViceHook.dll` + `KERNEL32.dll` |
 | Live session (Vodka 0.7.5, 2026-12-16) | addon loaded and initialised cleanly in-world, `theme: Vice Neon (vice_neon.ini) applied`, **0 error lines** across a 3 h 36 min session |
 
