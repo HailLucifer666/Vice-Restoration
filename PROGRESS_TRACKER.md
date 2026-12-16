@@ -2,7 +2,7 @@
 
 > **Purpose:** Any new session, AI model (Gemini, Claude, GPT, Qwen, Kimi), or CLI tool can read this single file, run `.\build.ps1`, and immediately resume from the exact next phase with zero lost context.
 
-**Repository:** `https://github.com/HailLucifer666/GTA-VI-OverHaul-MoD` (public)
+**Repository:** `https://github.com/HailLucifer666/Vice-Restoration` (public)
 **Last Updated:** `2026-11-28`
 
 ---
