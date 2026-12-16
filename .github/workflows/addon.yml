@@ -4,12 +4,14 @@ on:
   push:
     paths:
       - 'gtavi-addon/**'
+      - 'docs/**'
       - 'README.md'
       - 'CHANGELOG.md'
       - '.github/workflows/addon.yml'
   pull_request:
     paths:
       - 'gtavi-addon/**'
+      - 'docs/**'
       - 'README.md'
       - 'CHANGELOG.md'
       - '.github/workflows/addon.yml'

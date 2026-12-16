@@ -97,12 +97,14 @@ function Resolve-Mods([string]$ModsPath, [bool]$NeedTheme) {
     $hostName = [System.IO.Path]::GetFileNameWithoutExtension($hostAsi.Name)
     $hostDir = Join-Path $mods $hostName
     $themes = Join-Path $hostDir 'themes'
-    if (-not (Test-Path -LiteralPath $themes -PathType Container)) {
-        throw "menu host layout incomplete (no themes folder under $hostDir)"
-    }
     $settings = Join-Path $hostDir 'settings.ini'
-    if ($NeedTheme -and -not (Test-Path -LiteralPath $settings -PathType Leaf)) {
-        throw "no settings.ini under $hostDir; launch your menu host once first"
+    if ($NeedTheme) {
+        if (-not (Test-Path -LiteralPath $themes -PathType Container)) {
+            throw "menu host layout incomplete (no themes folder under $hostDir)"
+        }
+        if (-not (Test-Path -LiteralPath $settings -PathType Leaf)) {
+            throw "no settings.ini under $hostDir; launch your menu host once first"
+        }
     }
     return @{
         Mods     = $mods
@@ -203,23 +205,72 @@ function Install-Addon([string]$ModsPath, [bool]$InstallTheme, $Payload) {
     if ($InstallTheme) { Assert-NotLocked $target.Settings }
 
     $addonDir = Join-Path $target.HostDir "addons\$AddonId"
-    if (-not (Test-Path -LiteralPath $addonDir)) {
-        New-Item -ItemType Directory -Force $addonDir | Out-Null
-    }
-    if (-not (Test-Path -LiteralPath $addonDir -PathType Container)) {
-        throw "could not create the addon data folder: $addonDir"
-    }
-
-    # CSVs first, the ASI last: a half-installed addon with stale data is worse
-    # than one that never loaded.
     $destLocations = Join-Path $addonDir 'locations.csv'
     $destCatalogue = Join-Path $addonDir 'catalogue.csv'
-    Copy-Item -LiteralPath $Payload.LocationsCsv -Destination $destLocations -Force
-    Copy-Item -LiteralPath $Payload.CatalogueCsv -Destination $destCatalogue -Force
-    Copy-Item -LiteralPath $Payload.Asi -Destination $destAsi -Force
-    Assert-SameHash $Payload.LocationsCsv $destLocations
-    Assert-SameHash $Payload.CatalogueCsv $destCatalogue
-    Assert-SameHash $Payload.Asi $destAsi
+
+    # Back up the existing payload before the first write. A failed backup
+    # aborts with the destination untouched; a failed copy restores the
+    # previous files and hash-verifies them.
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $backupDir = Join-Path $target.Mods ".restoration-backup\install-$stamp"
+    New-Item -ItemType Directory -Force $backupDir | Out-Null
+    if (-not (Test-Path -LiteralPath $backupDir -PathType Container)) {
+        throw "could not create the install backup folder: $backupDir"
+    }
+    $backups = @()
+    foreach ($item in @(
+        @{ Dest = $destAsi; Name = 'GTAVI-Restoration.asi' },
+        @{ Dest = $destLocations; Name = 'locations.csv' },
+        @{ Dest = $destCatalogue; Name = 'catalogue.csv' })) {
+        if (Test-Path -LiteralPath $item.Dest -PathType Leaf) {
+            $bak = Join-Path $backupDir $item.Name
+            Copy-Item -LiteralPath $item.Dest -Destination $bak -Force
+            if ((Get-Sha256 $item.Dest) -ne (Get-Sha256 $bak)) {
+                throw "backup verification failed for $($item.Dest); nothing was changed"
+            }
+            $backups += @{ Dest = $item.Dest; Bak = $bak; Existed = $true }
+        } else {
+            $backups += @{ Dest = $item.Dest; Bak = $null; Existed = $false }
+        }
+    }
+
+    try {
+        if (-not (Test-Path -LiteralPath $addonDir)) {
+            New-Item -ItemType Directory -Force $addonDir | Out-Null
+        }
+        if (-not (Test-Path -LiteralPath $addonDir -PathType Container)) {
+            throw "could not create the addon data folder: $addonDir"
+        }
+
+        # CSVs first, the ASI last: a half-installed addon with stale data is
+        # worse than one that never loaded.
+        Copy-Item -LiteralPath $Payload.LocationsCsv -Destination $destLocations -Force
+        Copy-Item -LiteralPath $Payload.CatalogueCsv -Destination $destCatalogue -Force
+        Copy-Item -LiteralPath $Payload.Asi -Destination $destAsi -Force
+        Assert-SameHash $Payload.LocationsCsv $destLocations
+        Assert-SameHash $Payload.CatalogueCsv $destCatalogue
+        Assert-SameHash $Payload.Asi $destAsi
+    } catch {
+        $restoreErrors = @()
+        foreach ($entry in $backups) {
+            try {
+                if ($entry.Existed) {
+                    Copy-Item -LiteralPath $entry.Bak -Destination $entry.Dest -Force
+                    if ((Get-Sha256 $entry.Bak) -ne (Get-Sha256 $entry.Dest)) {
+                        $restoreErrors += $entry.Dest
+                    }
+                } elseif (Test-Path -LiteralPath $entry.Dest) {
+                    Remove-Item -LiteralPath $entry.Dest -Force
+                }
+            } catch {
+                $restoreErrors += $entry.Dest
+            }
+        }
+        if ($restoreErrors.Count -gt 0) {
+            throw "install failed ($($_.Exception.Message)) and rollback failed for: $($restoreErrors -join ', ')"
+        }
+        throw "install failed and the previous payload was restored: $($_.Exception.Message)"
+    }
     Write-Host "installed addon: $destAsi"
     Write-Host "installed data:  $destLocations, $destCatalogue (hash-verified)"
 
@@ -336,7 +387,39 @@ function Run-SelfTest {
         throw 'selftest: SkipTheme did not install the ASI'
     }
 
-    Write-Host '[PASS] install self-test: copy + hashes, missing host file refusal, locked refusal, theme settings write, SkipTheme'
+    # 6. A failure after the CSVs were copied restores the previous payload.
+    $mods = New-FakeTree (Join-Path $root 'case6') $true $true
+    $addonDir = Join-Path $mods "SampleHost\addons\$AddonId"
+    New-Item -ItemType Directory -Force $addonDir | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $addonDir 'locations.csv'), 'OLD-LOC')
+    [System.IO.File]::WriteAllText((Join-Path $addonDir 'catalogue.csv'), 'OLD-CAT')
+    $broken = @{
+        Asi          = Join-Path $root 'missing.asi'
+        LocationsCsv = $payload.LocationsCsv
+        CatalogueCsv = $payload.CatalogueCsv
+        ThemeIni     = $payload.ThemeIni
+        ThemeDir     = $payload.ThemeDir
+    }
+    Assert-Throws { Install-Addon $mods $false $broken } 'previous payload was restored'
+    if ([System.IO.File]::ReadAllText((Join-Path $addonDir 'locations.csv')) -ne 'OLD-LOC') {
+        throw 'selftest: rollback did not restore locations.csv'
+    }
+    if ([System.IO.File]::ReadAllText((Join-Path $addonDir 'catalogue.csv')) -ne 'OLD-CAT') {
+        throw 'selftest: rollback did not restore catalogue.csv'
+    }
+    if (Test-Path -LiteralPath (Join-Path $mods 'GTAVI-Restoration.asi')) {
+        throw 'selftest: failed install left a new ASI behind'
+    }
+
+    # 7. -SkipTheme accepts a host folder without a themes directory.
+    $mods = New-FakeTree (Join-Path $root 'case7') $true $true
+    Remove-Item -LiteralPath (Join-Path $mods 'SampleHost\themes') -Recurse -Force
+    Install-Addon $mods $false $payload
+    if (-not (Test-Path -LiteralPath (Join-Path $mods 'GTAVI-Restoration.asi'))) {
+        throw 'selftest: SkipTheme without a themes folder did not install the ASI'
+    }
+
+    Write-Host '[PASS] install self-test: copy + hashes, missing host file refusal, locked refusal, theme settings write, SkipTheme, rollback, SkipTheme without themes'
 }
 
 if ($SelfTest) {

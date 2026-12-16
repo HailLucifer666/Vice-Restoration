@@ -20,8 +20,8 @@ reason rather than half-working, and both are recorded in the contract.
 |---|---|
 | Addon version | 1.0.0 |
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 206 tests, 2563 checks |
-| Mutation probes proving the suite can fail | 99 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
+| Headless test suite | 217 tests, 2632 checks |
+| Mutation probes proving the suite can fail | 105 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
 | Menu page | Vice Restoration — 41 rows across 9 sections, 2 lists |
 | Menu theme | Vice Neon pack in [`branding/`](branding/README.md): own banner, logo, background and palette; host marks turned off |
 | Car Theft | wired to real natives |

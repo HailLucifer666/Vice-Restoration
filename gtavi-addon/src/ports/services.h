@@ -176,6 +176,10 @@ struct IEconomyService {
     // Reverses a debit. Balance grows, TotalSpent shrinks, TotalEarned is
     // untouched. The result says whether the reversal reached disk.
     virtual RefundResult Refund(int amount, const char* reason) = 0;
+    // Reverses a credit (a payout whose caller could not persist its own side):
+    // balance and TotalEarned shrink, TotalSpent is untouched. The result says
+    // whether the reversal reached disk.
+    virtual RefundResult ReverseCredit(int amount, const char* reason) = 0;
 };
 
 // ---- IWorldService ---------------------------------------------------------

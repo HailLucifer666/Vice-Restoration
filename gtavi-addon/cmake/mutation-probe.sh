@@ -473,14 +473,14 @@ probe "the call row runs on the UI fiber again" \
 
 probe "wallet earned counter is uncapped again" \
       src/features/wallet.cpp \
-      "    total_earned_ = SaturatingTotal(total_earned_, amount);" \
-      "    total_earned_ += amount;" \
+      "    const int new_earned = SaturatingTotal(total_earned_, amount);" \
+      "    const int new_earned = total_earned_ + amount;" \
       "Wallet_LifetimeTotalsNeverOutgrowTheParserCeiling"
 
 probe "wallet spent counter is uncapped again" \
       src/features/wallet.cpp \
-      "    total_spent_ = SaturatingTotal(total_spent_, amount);" \
-      "    total_spent_ += amount;" \
+      "    const int new_spent = SaturatingTotal(total_spent_, amount);" \
+      "    const int new_spent = total_spent_ + amount;" \
       "Wallet_LifetimeTotalsNeverOutgrowTheParserCeiling"
 
 probe "blackjack ignores a failed payout credit" \
@@ -491,7 +491,7 @@ probe "blackjack ignores a failed payout credit" \
 
 probe "stock sale ignores a failed credit" \
       src/features/stocks.cpp \
-      "    if (economy->Credit(proceeds, \"StockSell\") != ports::CreditResult::Credited) {" \
+      "    if (credit != ports::CreditResult::Credited) {" \
       "    if (false) {" \
       "Stocks_SellCreditFailureKeepsSharesAndSaysSo"
 
@@ -663,6 +663,12 @@ probe "the Buy Vehicle fallback description names the host brand" \
       ': "Kerosene'"'"'s vehicles.txt was not found, so delivery is unavailable. "' \
       "Init_BuyVehicleSaysDeliveryIsUnavailable"
 
+probe "a user-facing doc contains a control character" \
+      ../README.md \
+      "Vice Restoration" \
+      "$(printf 'Vice\tRestoration')" \
+      "Docs_HaveNoControlCharacters"
+
 probe "the addon reports the old pre-release version" \
       src/addon_core.cpp \
       'const char* const Instance::kVersion = "1.0.0";' \
@@ -672,18 +678,22 @@ probe "the addon reports the old pre-release version" \
 # ---- 2026-12-16 stocks portfolio persistence ------------------------------
 probe "stock buy skips its ledger save" \
       src/features/stocks.cpp \
-      '    total_spent_ = SaturatingTotal(total_spent_, cost);
-    if (!Save()) {' \
-      '    total_spent_ = SaturatingTotal(total_spent_, cost);
-    if (false) {' \
+      '    if (!Save()) {
+        *this = before;
+        const ports::RefundResult refund = economy->Refund(cost, "StockBuyRollback");' \
+      '    if (false) {
+        *this = before;
+        const ports::RefundResult refund = economy->Refund(cost, "StockBuyRollback");' \
       "Stocks_WriteFailureRollsBackBuySellAndTick"
 
 probe "stock sell skips its ledger save" \
       src/features/stocks.cpp \
-      '    realised_ = SaturatingTotal(realised_, proceeds);
-    if (!Save()) {' \
-      '    realised_ = SaturatingTotal(realised_, proceeds);
-    if (false) {' \
+      '    if (!Save()) {
+        *this = before;
+        const ports::RefundResult reversed = economy->ReverseCredit(proceeds, "StockSellRollback");' \
+      '    if (false) {
+        *this = before;
+        const ports::RefundResult reversed = economy->ReverseCredit(proceeds, "StockSellRollback");' \
       "Stocks_WriteFailureRollsBackBuySellAndTick"
 
 probe "market tick skips its ledger save" \
@@ -718,22 +728,55 @@ probe "a corrupt portfolio does not refuse a trade" \
         CopyTruncated(r.message, sizeof r.message, "Stock ledger is corrupt; refusing to trade.");
         return r;
     }
-    if (quantity <= 0) {' \
+    if (trades_blocked_) {' \
       '    if (false) {
         r.status = StockStatus::PersistenceFailed;
         CopyTruncated(r.message, sizeof r.message, "Stock ledger is corrupt; refusing to trade.");
         return r;
     }
-    if (quantity <= 0) {' \
+    if (trades_blocked_) {' \
       "Stocks_CorruptLedgerRefusesTrading"
 
 probe "stocks stop retrying the backup after a truncated primary" \
       src/features/stocks.cpp \
-      '    if (status == ports::ReadStatus::Ok && !from_backup) {
+      '    if (!loaded && status == ports::ReadStatus::Ok && !from_backup) {
         std::size_t backup_read = 0;' \
       '    if (false) {
         std::size_t backup_read = 0;' \
       "Stocks_RecoverFromATruncatedPrimary"
+
+# ---- 2026-12-16 audit fixes ------------------------------------------------
+probe "an overflowing order reaches the wallet" \
+      src/features/stocks.cpp \
+      '    if (cost_ll > kMaxTotal) {
+        r.status = StockStatus::InsufficientFunds;' \
+      '    if (false) {
+        r.status = StockStatus::InsufficientFunds;' \
+      "Stocks_OverflowingOrderIsRejectedBeforeWalletUse"
+
+probe "the share cap check can overflow" \
+      src/features/stocks.cpp \
+      '    if (quantity > kMaxSharesPerTicker - tickers_[i].holdings) {' \
+      '    if (tickers_[i].holdings + quantity > kMaxSharesPerTicker) {' \
+      "Stocks_HugeQuantityIsRejectedAsBadQuantity"
+
+probe "a stored RNG of zero is accepted" \
+      src/features/stocks.cpp \
+      '    if (parsed_rng == 0u) return false;' \
+      '    if (false) return false;' \
+      "Stocks_ZeroRngInFileIsRejectedAsCorrupt"
+
+probe "reversing a credit leaves TotalEarned inflated" \
+      src/features/wallet.cpp \
+      '    total_earned_ -= applied;' \
+      '    total_earned_ -= 0;' \
+      "Stocks_SellWriteFailureKeepsWalletLifetimeTotalsExact"
+
+probe "startup never reconciles a pending stock trade" \
+      src/features/stocks.cpp \
+      '    if (!corrupt_) ReplayIntent();' \
+      '    if (false) ReplayIntent();' \
+      "Stocks_ReplayRefundsADebitedBuyIntent"
 
 # A probe restores the file and touches it, but Ninja may still hold an object
 # built from the mutation if the timestamps are close. The only safe end is a

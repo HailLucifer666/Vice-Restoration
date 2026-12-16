@@ -8,7 +8,9 @@
 //
 // The portfolio persists to stocks.dat in the addon data folder using the same
 // durability model as the Mod Wallet: atomic write, one .bak fallback, and a
-// rollback of the in-memory trade when the write fails.
+// rollback of the in-memory trade when the write fails. A trade also records a
+// short-lived intent in stock_trade.dat so a crash or a failed reversal across
+// the wallet and portfolio files is reconciled on the next launch.
 // ---------------------------------------------------------------------------
 
 #include <cstddef>
@@ -38,6 +40,7 @@ struct StockResult {
 class Stocks {
 public:
     static constexpr const char* kFileName = "stocks.dat";
+    static constexpr const char* kIntentFileName = "stock_trade.dat";
     static constexpr int kMaxTickers = 8;
     static constexpr int kMaxSharesPerTicker = 9999;
 
@@ -47,6 +50,7 @@ public:
     void SetPersistence(ports::IPersistence* persistence) { store_ = persistence; }
     bool persistence_available() const { return store_ != nullptr; }
     bool corrupt() const { return corrupt_; }
+    bool trades_blocked() const { return trades_blocked_; }
 
     // Symbol is uppercased and must be 1..15 chars.
     bool RegisterTicker(const char* symbol, const char* name, int start_price);
@@ -87,6 +91,13 @@ private:
     int IndexOf(const char* symbol) const;
     unsigned int NextRandom();
     bool ParseBytes(char* text, std::size_t bytes);
+    bool WriteIntent(const char* state, const char* op, const char* symbol, int quantity,
+                     int amount, int after_holdings, int after_spent, int after_realised);
+    bool FinishReversedIntent(const char* op, const char* symbol, int quantity, int amount,
+                              int after_holdings, int after_spent, int after_realised);
+    void ReplayIntent();
+    bool StateMatches(int ticker_index, int after_holdings, int after_spent,
+                      int after_realised) const;
 
     ports::Services services_{};
     Ticker tickers_[kMaxTickers]{};
@@ -96,6 +107,7 @@ private:
     int realised_ = 0;
     ports::IPersistence* store_ = nullptr;
     bool corrupt_ = false;
+    bool trades_blocked_ = false;
 };
 
 }  // namespace gta6::features

@@ -14,8 +14,8 @@
     <img src="docs/media/badges/vi-release.svg" alt="release: v1.0.0" height="28">
     <img src="docs/media/badges/vi-game.svg" alt="game: GTA VI 1.0.2.1" height="28">
     <img src="docs/media/badges/vi-host.svg" alt="tested on: Larp + Vodka" height="28">
-    <img src="docs/media/badges/vi-tests.svg" alt="addon tests: 206/206" height="28">
-    <img src="docs/media/badges/vi-probes.svg" alt="probes: 99/99 caught" height="28">
+    <img src="docs/media/badges/vi-tests.svg" alt="addon tests: 217/217" height="28">
+    <img src="docs/media/badges/vi-probes.svg" alt="probes: 105/105 caught" height="28">
     <img src="docs/media/badges/license.svg" alt="license: GPL-3.0" height="28">
   </p>
 </div>
@@ -99,8 +99,9 @@ An unknown model is refused before anything spawns. The rest of the section:
   **BETA** Beta Pharmaceuticals $240). Buy or sell **10 shares**, advance the market tick; prices
   are deterministic.
 - **Mod Wallet** — the addon's own persisted balance, separate from story cash. Add $100,000 or
-  $1,000,000, and every purchase, bribe, bet and share order is charged to it. Wallet and garage
-  ledgers are written to the addon's data folder and survive a restart.
+  $1,000,000, and every purchase, bribe, bet and share order is charged to it. Wallet, garage and stock
+  ledgers (`wallet.dat`, `garage.dat`, `stocks.dat`) are written to the addon's data
+  folder and survive a restart.
 - **Diagnostics → Self-test** — reports which game seams are wired and why an effect would refuse
   right now.
 
@@ -145,7 +146,7 @@ cmake\build.bat                :: build\dist\GTAVI-Restoration.asi
 cmake\test.bat                 :: headless suite (exits 0 only on green)
 sh cmake\mutation-probe.sh     :: break each guard, prove the suite catches it
 cmake\deploy.bat --self-test   :: staging / rollback checks
-install.ps1 -SelfTest          :: installer self-test
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -SelfTest   :: installer self-test
 cmake\package.bat              :: build\release\ViceRestoration-v1.0.0.zip + SHA-256
 cmake\deploy.bat --install "<...>\mods" --yes
 ```
@@ -165,13 +166,13 @@ this project builds against; edit its `MSVC_ROOT`/`SDK_ROOT` if your paths diffe
 
 | Check | Result |
 | --- | --- |
-| Headless test suite | **206/206 tests (2,563 checks)** — behaviour, persistence, page layout, branding contract, brand rule |
-| Mutation probes | **99/99 caught** — each guard broken on purpose, watched red, restored green |
+| Headless test suite | **217/217 tests (2,632 checks)** — behaviour, persistence, page layout, branding contract, brand rule, audit regressions |
+| Mutation probes | **105/105 caught** — each guard broken on purpose, watched red, restored green |
 | Deploy self-test | **PASS** — staging, tamper detection, wrong-root refusal, backup/rollback |
 | Installer self-test | **PASS** — copy + hashes, missing-host-file refusal, locked refusal, theme settings write, `-SkipTheme` |
-| Addon CI | green on `windows-latest`: `cmake	est.bat`, `cmakeuild.bat`, `cmake\deploy.bat --self-test`, `install.ps1 -SelfTest` |
+| Addon CI | green on `windows-latest`: `cmake\test.bat`, `cmake\build.bat`, `cmake\deploy.bat --self-test`, `powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -SelfTest` |
 | ASI contract | exports exactly the three addon entry points (`info`/`init`/`shutdown`); depends only on `ViceHook.dll` + `KERNEL32.dll` |
-| Live session (Vodka 0.7.5, 2026-12-16) | addon loaded and initialised cleanly in-world, `theme: Vice Neon (vice_neon.ini) applied`, **0 error lines** across a 3 h 36 min session |
+| Live session (Vodka 0.7.5, 2026-12-16) | on the pre-v1.0.0 build (`3c18c708…`): addon loaded and initialised cleanly in-world, `theme: Vice Neon (vice_neon.ini) applied`, **0 error lines** across a 3 h 36 min session; the v1.0.0 build's live run is still pending |
 
 The scripted two-launch in-game acceptance trace (the six buy/call/store steps) is the next planned
 check; its steps live in [`docs/DEPLOY.md`](gtavi-addon/docs/DEPLOY.md) and its state in

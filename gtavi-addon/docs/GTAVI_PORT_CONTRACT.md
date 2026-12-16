@@ -163,7 +163,7 @@ through the menu host's `locations.txt`, licensed **CC BY 4.0**. Changes: three 
 selected, stable ledger ids added, radii, slot counts and prices chosen for this
 mod. The bundled `tests/data/upstream_locations_pin.txt` records the three
 upstream rows, and a test compares the CSV against it (and against the installed
-file when the upstream-locations environment variable is set).
+file when `GTAVI_KEROSENE_LOCATIONS` is set).
 
 Snapshot the pin was taken from, verified 2026-12-15: installed
 `locations.txt` SHA-256
@@ -515,8 +515,8 @@ does not change behaviour by inspection, it cannot prove anything by execution.
 
 ### Addendum — 2026-12-16 (v1.0.0 launch and reliability)
 
-The v1.0.0 tree runs **206 tests / 2563 checks**, and
-`cmake\mutation-probe.sh` carries **99** probes, all caught. This release adds:
+The v1.0.0 tree runs **206 tests / 2563 checks** at launch (and **217 tests / 2632 checks** with the post-launch audit fixes below), and
+`cmake\mutation-probe.sh` carries **105** probes, all caught. This release adds:
 
 - the reported addon version is **1.0.0**, pinned by `Info_FillsRequiredFields`;
 - the stocks portfolio persists to `stocks.dat` with the wallet durability
@@ -527,9 +527,37 @@ The v1.0.0 tree runs **206 tests / 2563 checks**, and
   host-neutral, guarded by `Docs_HaveNoHostBrand` and the page item check;
 - the player installer (`install.ps1` / `Install.cmd`, `-SkipTheme`,
   `-SelfTest`) and `cmake\package.bat`, which builds
-  `buildelease\ViceRestoration-v1.0.0.zip` and prints its SHA-256;
+  `build\release\ViceRestoration-v1.0.0.zip` and prints its SHA-256;
 - `.github/workflows/addon.yml` runs the addon tests, build, deploy self-test
   and installer self-test on `windows-latest`.
 
 The live six-step two-launch acceptance (`observed:1`–`observed:6`) remains
 deferred until the operator plays.
+
+
+### Addendum — 2026-12-16 (post-release audit fixes)
+
+A read-only audit of the v1.0.0 diff found and these fixes close:
+
+- **Stocks overflow safety:** cost/proceeds and portfolio value are computed in
+  64-bit with ceiling checks; the share cap uses subtraction, so a huge order or
+  crafted price can no longer mint shares;
+- **Wallet reversal exactness:** `IEconomyService::ReverseCredit` reverses income
+  without touching `TotalSpent`, and `Refund`/`ReverseCredit` undo the exact
+  lifetime-counter delta from a saturated spend/credit;
+- **Stock trade intent journal (`stock_trade.dat`):** a pending trade intent is
+  written before wallet movement and replayed on load (`DEBITED` buy refunded,
+  `CREDITED` sell reversed, completed trades only cleaned), blocking further
+  trading if a reversal cannot be persisted;
+- **Validation and messages:** stored `RNG=0` is corrupt, Sell names a wallet
+  refusal instead of a save failure, and the stock ledger clamps prices on tick;
+- **Docs/packaging/CI:** control-character corruption removed from README and the
+  port contract (`Docs_HaveNoControlCharacters` guard), the exact
+  `kerosene_addon_init` log line and `GTAVI_KEROSENE_LOCATIONS` variable are
+  documented (allowlisted in `Docs_HaveNoHostBrand`), installer backups/rollback
+  added for partial installs, `-SkipTheme` no longer requires `themes\`, the
+  addon CI path filter includes `docs/**`, and `toolchain-env.bat` names a
+  missing standard-environment tool instead of falling back to this PC's paths.
+
+Final tree: **217 tests / 2632 checks**, **105** mutation probes, all caught.
+The live six-step acceptance remains deferred.
