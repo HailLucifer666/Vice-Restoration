@@ -11,6 +11,7 @@
 
   <p>
     <a href="https://discord.gg/ptHPBCvy"><img src="docs/media/badges/discord.svg" alt="discord: join the crew" height="28"></a>
+    <img src="docs/media/badges/vi-release.svg" alt="release: v1.0.0" height="28">
     <img src="docs/media/badges/vi-game.svg" alt="game: GTA VI 1.0.2.1" height="28">
     <img src="docs/media/badges/vi-host.svg" alt="tested on: Larp + Vodka" height="28">
     <img src="docs/media/badges/vi-tests.svg" alt="addon tests: 198/198" height="28">
@@ -116,26 +117,27 @@ An unknown model is refused before anything spawns. The rest of the section:
 
 ## Install
 
-1. Close the game (the ASI is locked while it runs).
-2. Build the addon (`cmake\build.bat` → `build\dist\GTAVI-Restoration.asi`) and copy
-   **`GTAVI-Restoration.asi`** into your host's `mods` folder, the one holding
-   the menu host's `.asi` and `ViceHook.dll`.
-3. Copy **`data\leonida\locations.csv`** and **`data\leonida\catalogue.csv`** into
-   `mods\<host>\addons\com.classicgta.gtavi-restoration\` — here `<host>` is the menu host's
-   folder inside `mods`; open the `mods` folder that holds your menu host's `.asi` and
-   `ViceHook.dll` and use that host folder's name. The ASI alone loads, but the garage and
-   shop stay disabled without the data files.
-4. Optional — install the **Vice Neon** theme (game closed):
+### Player install (release zip)
+
+1. Download **`ViceRestoration-v1.0.0.zip`** from the
+   [releases page](https://github.com/HailLucifer666/Vice-Restoration/releases) and extract it.
+2. Close the game and your host layer.
+3. Drag your `mods` folder (the one holding your menu host's `.asi` and `ViceHook.dll`) onto
+   **`Install.cmd`**, or run:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File gtavi-addon\branding\install-branding.ps1 "<...>\mods"
+   powershell -ExecutionPolicy Bypass -File install.ps1 -Mods "<...>\mods"
    ```
-5. Start the game, load in, press **F4** → **Addons → Vice Restoration**.
+   Add `-SkipTheme` to install the addon without the Vice Neon theme. The installer validates
+   the host layout, copies the ASI, both CSVs and the theme, and hash-verifies every copy.
+4. Start the game, load in, press **F4** → **Addons → Vice Restoration**.
    (**Insert** hot-reloads the plugins.)
 
-The full deploy guide — staging, hash checks, rollback, theme install — is
-[`gtavi-addon/docs/DEPLOY.md`](gtavi-addon/docs/DEPLOY.md).
+The theme is installed by default: it writes `theme_file = vice_neon.ini` and
+`holiday_2026=1` into the host's `settings.ini` (backup `settings.ini.bak`). If the header
+still looks stock, pick it once under **Menu Settings → Accent Color → Vice Neon**
+(**Reload Themes** if unlisted).
 
-### Build from source
+### Build from source and developer install
 
 ```bat
 cd gtavi-addon
@@ -143,8 +145,16 @@ cmake\build.bat                :: build\dist\GTAVI-Restoration.asi
 cmake\test.bat                 :: headless suite (exits 0 only on green)
 sh cmake\mutation-probe.sh     :: break each guard, prove the suite catches it
 cmake\deploy.bat --self-test   :: staging / rollback checks
+install.ps1 -SelfTest          :: installer self-test
+cmake\package.bat              :: build\release\ViceRestoration-v1.0.0.zip + SHA-256
 cmake\deploy.bat --install "<...>\mods" --yes
 ```
+
+`cmake\deploy.bat --install` copies the ASI and both CSVs into `mods\` and
+`mods\<host>\addons\com.classicgta.gtavi-restoration\` and verifies the hashes; the theme
+script is `gtavi-addon\branding\install-branding.ps1`. The full deploy guide — staging,
+hash checks, rollback, theme install — is
+[`gtavi-addon/docs/DEPLOY.md`](gtavi-addon/docs/DEPLOY.md).
 
 `cmake\toolchain-env.bat` sets up the MSVC + CMake + Ninja environment and the minimal Windows SDK
 this project builds against; edit its `MSVC_ROOT`/`SDK_ROOT` if your paths differ.

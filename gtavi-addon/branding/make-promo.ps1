@@ -34,6 +34,7 @@ function Write-Badge([string]$name, [string]$label, [string]$value, [string]$col
     [System.IO.File]::WriteAllText((Join-Path $badges $name), $svg.Replace("`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
     Write-Host "wrote $name"
 }
+Write-Badge 'vi-release.svg' 'release'    'v1.0.0'       '#FF3FA4' 240 85
 Write-Badge 'vi-game.svg'   'game'        'GTA VI 1.0.2.1' '#2DD4BF' 280 110
 Write-Badge 'vi-host.svg'   'tested on'   'Larp + Vodka'   '#2DD4BF' 300 130
 Write-Badge 'vi-tests.svg'  'addon tests' '198/198'        '#FF3FA4' 280 120
