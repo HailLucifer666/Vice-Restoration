@@ -12,7 +12,7 @@
 - [ ] `.\probe.ps1` finishes green, and every probe went red before it was restored
 - [ ] If the change touches `gtavi-addon/`: `gtavi-addon\cmake\test.bat` is green
 - [ ] If the change touches `gtavi-addon/`: `sh gtavi-addon/cmake/mutation-probe.sh` finishes with 0 missed, and new guards have probes
-- [ ] If the change touches `gtavi-addon/`: `gtavi-addon\cmake\build.bat`, `gtavi-addon\cmake\deploy.bat --self-test` and `gtavi-addon\install.ps1 -SelfTest` are green
+- [ ] If the change touches `gtavi-addon/`: `gtavi-addon\cmake\build.bat`, `gtavi-addon\cmake\deploy.bat --self-test` and `powershell -NoProfile -ExecutionPolicy Bypass -File gtavi-addon\install.ps1 -SelfTest` are green
 - [ ] The new or updated test **fails without this change** (paste the failing line)
 - [ ] If this adds a dangerous guard, a sabotage probe was added for it
 

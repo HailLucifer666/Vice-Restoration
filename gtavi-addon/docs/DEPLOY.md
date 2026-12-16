@@ -155,7 +155,7 @@ documents each message in its addons docs. The three that matter:
 |---|---|
 | nothing at all | The `.asi` is not next to the menu host's `.asi`, or the game has not been restarted / Insert not pressed |
 | `rejected` | The addon `id` clashes, or the ABI is one this host does not speak |
-| the addon init returned N | Our `init` refused: read the reason in the same log |
+| `kerosene_addon_init returned N` | Our `init` refused: read the reason in the same log |
 
 ## Uninstall
 

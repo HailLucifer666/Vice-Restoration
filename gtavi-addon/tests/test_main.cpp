@@ -83,6 +83,7 @@ struct Economy final : gta6::ports::IEconomyService {
     gta6::ports::CreditResult Credit(int amount, const char*) override {
         ++credit_calls;
         if (fail_credit) return gta6::ports::CreditResult::WalletWriteFailed;
+        if (credit_refused) return gta6::ports::CreditResult::Refused;
         if (amount <= 0) return gta6::ports::CreditResult::Refused;
         cash += amount;
         return gta6::ports::CreditResult::Credited;
@@ -95,9 +96,20 @@ struct Economy final : gta6::ports::IEconomyService {
         cash += amount;
         return gta6::ports::RefundResult::Refunded;
     }
+    gta6::ports::RefundResult ReverseCredit(int amount, const char*) override {
+        ++reverse_credit_calls;
+        if (amount <= 0) return gta6::ports::RefundResult::Refused;
+        if (fail_reverse_credit) return gta6::ports::RefundResult::WalletWriteFailed;
+        if (cash < amount) return gta6::ports::RefundResult::Refused;
+        cash -= amount;
+        return gta6::ports::RefundResult::Refunded;
+    }
     int refund_calls = 0;
+    int reverse_credit_calls = 0;
     bool fail_refund = false;
     bool fail_credit = false;
+    bool credit_refused = false;
+    bool fail_reverse_credit = false;
     bool corrupt = false;
 };
 
@@ -279,6 +291,51 @@ bool ContainsHostBrand(const std::string& text) {
     return lower.find("kerosene") != std::string::npos;
 }
 
+std::vector<std::filesystem::path> UserFacingDocs() {
+    namespace fs = std::filesystem;
+    const fs::path repo = fs::path(GTAVI_SOURCE_DIR).parent_path();
+    std::vector<fs::path> files;
+    auto add_file = [&files](const fs::path& path) {
+        if (fs::is_regular_file(path)) files.push_back(path);
+    };
+    auto add_md_dir = [&files](const fs::path& dir) {
+        if (!fs::is_directory(dir)) return;
+        for (const auto& entry : fs::directory_iterator(dir)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".md") {
+                files.push_back(entry.path());
+            }
+        }
+    };
+    add_file(repo / "README.md");
+    add_file(repo / "CHANGELOG.md");
+    add_md_dir(repo / "docs");
+    add_file(repo / "gtavi-addon" / "README.md");
+    add_md_dir(repo / "gtavi-addon" / "docs");
+    add_file(repo / "gtavi-addon" / "branding" / "README.md");
+    add_file(repo / "gtavi-addon" / "branding" / "vice_neon.ini");
+    add_file(repo / "gtavi-addon" / "data" / "leonida" / "catalogue.csv");
+    add_file(repo / "gtavi-addon" / "data" / "leonida" / "locations.csv");
+    return files;
+}
+
+// In user-facing docs two exact identifiers keep their real spelling so a user
+// can grep the host log or set the documented environment variable. Everything
+// else that names the host product is still caught.
+bool ContainsHostBrandInDoc(const std::string& text) {
+    std::string lower = text;
+    for (char& c : lower) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    for (const char* allowed : {"kerosene_addon_init", "gtavi_kerosene_locations"}) {
+        const std::string token(allowed);
+        std::size_t pos = 0;
+        while ((pos = lower.find(token, pos)) != std::string::npos) {
+            lower.replace(pos, token.size(), "");
+        }
+    }
+    return lower.find("kerosene") != std::string::npos;
+}
+
 void SeedLedger(gta6::features::GarageLedger& garage) {
     garage.RegisterGarage("garage.port_gellhorn", "Port Gellhorn Garage", 100.0f, -200.0f, 30.0f,
                           40.0f, 6, 30000);
@@ -313,8 +370,9 @@ struct LedgerRig {
 // A started instance whose in-memory persistence already holds files. Bytes
 // must be in place before Init because startup reads them.
 struct StoredRig {
-    explicit StoredRig(const std::map<std::string, std::string>& files) {
+    explicit StoredRig(const std::map<std::string, std::string>& files, int cash = 0) {
         world.persistence.files = files;
+        economy.cash = cash;
         world.services.economy = &economy;
         world.services.capabilities.economy = true;
         const int32_t status = instance.Init(&kerosene.api, world.services);
@@ -474,38 +532,39 @@ TEST(Branding_ThemeReferencesExist) {
 // one-shot-work/ and production/release/ quote raw log lines verbatim and are
 // deliberately outside this guard.
 TEST(Docs_HaveNoHostBrand) {
-    namespace fs = std::filesystem;
-    const fs::path repo = fs::path(GTAVI_SOURCE_DIR).parent_path();
-    std::vector<fs::path> files;
-    auto add_file = [&files](const fs::path& path) {
-        if (fs::is_regular_file(path)) files.push_back(path);
-    };
-    auto add_md_dir = [&files](const fs::path& dir) {
-        if (!fs::is_directory(dir)) return;
-        for (const auto& entry : fs::directory_iterator(dir)) {
-            if (entry.is_regular_file() && entry.path().extension() == ".md") {
-                files.push_back(entry.path());
-            }
-        }
-    };
-    add_file(repo / "README.md");
-    add_file(repo / "CHANGELOG.md");
-    add_md_dir(repo / "docs");
-    add_file(repo / "gtavi-addon" / "README.md");
-    add_md_dir(repo / "gtavi-addon" / "docs");
-    add_file(repo / "gtavi-addon" / "branding" / "README.md");
-    add_file(repo / "gtavi-addon" / "branding" / "vice_neon.ini");
-    add_file(repo / "gtavi-addon" / "data" / "leonida" / "catalogue.csv");
-    add_file(repo / "gtavi-addon" / "data" / "leonida" / "locations.csv");
+    const std::vector<std::filesystem::path> files = UserFacingDocs();
 
     // A missing list must not turn the guard into a silent green.
     CHECK(files.size() >= 10);
-    for (const fs::path& path : files) {
+    for (const std::filesystem::path& path : files) {
         const std::string text = ReadWholeFile(path.string());
         CHECK(!text.empty());
-        if (ContainsHostBrand(text)) {
+        if (ContainsHostBrandInDoc(text)) {
             const std::string where = path.filename().string() + " names the host brand";
             Fail(__FILE__, __LINE__, "Docs_HaveNoHostBrand", where.c_str());
+        }
+    }
+}
+
+// A literal tab or backspace hiding in a command/path renders as garbage in
+// rendered markdown and cannot be spotted by the brand check.
+TEST(Docs_HaveNoControlCharacters) {
+    const std::vector<std::filesystem::path> files = UserFacingDocs();
+    CHECK(files.size() >= 10);
+    for (const std::filesystem::path& path : files) {
+        const std::string text = ReadWholeFile(path.string());
+        CHECK(!text.empty());
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            const unsigned char c = static_cast<unsigned char>(text[i]);
+            bool ok = c == '\n';
+            if (c == '\r') ok = (i + 1 < text.size() && text[i + 1] == '\n');
+            if (!ok && c < 0x20) {
+                char buffer[200];
+                std::snprintf(buffer, sizeof buffer, "%s: control byte 0x%02X at %zu",
+                              path.filename().string().c_str(), unsigned(c), i);
+                Fail(__FILE__, __LINE__, "Docs_HaveNoControlCharacters", buffer);
+                break;
+            }
         }
     }
 }
@@ -3467,8 +3526,9 @@ TEST(Stocks_WriteFailureRollsBackBuySellAndTick) {
     CHECK_EQ(st.HoldingsAt(0), 10);
     CHECK_EQ(st.Realised(), 0);
     CHECK_EQ(rig.economy.cash, cash_after_buy);
-    CHECK_EQ(rig.economy.spend_calls, 3);  // buy, failed buy, sell reversal
+    CHECK_EQ(rig.economy.spend_calls, 2);  // failed buy, successful buy
     CHECK_EQ(rig.economy.credit_calls, 1);
+    CHECK_EQ(rig.economy.reverse_credit_calls, 1);
 }
 
 TEST(Stocks_AdvanceTickPersistsAcrossRestart) {
@@ -4530,6 +4590,170 @@ TEST(InitBuffersAreHeapAllocatedNotOnTheFiberStack) {
         CHECK(src.find("char buffer[kMaxFileBytes") == std::string::npos);
         CHECK(src.find("std::unique_ptr<char[]>") != std::string::npos);
     }
+}
+
+// ---- audit findings 2026-12-16 ----------------------------------------------
+
+TEST(Stocks_OverflowingOrderIsRejectedBeforeWalletUse) {
+    std::map<std::string, std::string> files;
+    files["stocks.dat"] =
+        "STOCKS_SCHEMA=1\nRNG=4242\nSPENT=0\nREALISED=0\nTICKERS=3\n"
+        "TICKER=LCN1|99614720|0\nTICKER=LCN2|75|0\nTICKER=BETA|240|0\n";
+    StoredRig rig(files);
+    rig.economy.cash = 100000000;
+    auto& st = rig.node().stocks();
+    const auto buy = st.Buy("LCN1", 8192);
+    CHECK_EQ(buy.status, gta6::features::StockStatus::InsufficientFunds);
+    CHECK_EQ(st.HoldingsAt(0), 0);
+    CHECK_EQ(rig.economy.cash, 100000000);
+    CHECK_EQ(rig.economy.spend_calls, 0);
+}
+
+TEST(Stocks_HugeQuantityIsRejectedAsBadQuantity) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    auto& st = rig.node().stocks();
+    CHECK_EQ(st.Buy(st.SymbolAt(0), 10).status, gta6::features::StockStatus::Succeeded);
+    const int held = st.HoldingsAt(0);
+    const int cash = rig.economy.cash;
+    const auto buy = st.Buy(st.SymbolAt(0), 2147483647);
+    CHECK_EQ(buy.status, gta6::features::StockStatus::BadQuantity);
+    CHECK_EQ(st.HoldingsAt(0), held);
+    CHECK_EQ(rig.economy.cash, cash);
+}
+
+TEST(Stocks_PortfolioValueSaturatesInsteadOfOverflowing) {
+    std::map<std::string, std::string> files;
+    files["stocks.dat"] =
+        "STOCKS_SCHEMA=1\nRNG=4242\nSPENT=0\nREALISED=0\nTICKERS=3\n"
+        "TICKER=LCN1|100000000|9999\nTICKER=LCN2|75|0\nTICKER=BETA|240|0\n";
+    StoredRig rig(files);
+    CHECK_EQ(rig.node().stocks().PortfolioValue(),
+             gta6::ports::IEconomyService::kMaxBalance);
+}
+
+TEST(Stocks_ZeroRngInFileIsRejectedAsCorrupt) {
+    std::map<std::string, std::string> files;
+    files["stocks.dat"] =
+        "STOCKS_SCHEMA=1\nRNG=0\nSPENT=0\nREALISED=0\nTICKERS=3\n"
+        "TICKER=LCN1|120|0\nTICKER=LCN2|75|0\nTICKER=BETA|240|0\n";
+    StoredRig rig(files);
+    CHECK(rig.node().stocks().corrupt());
+}
+
+TEST(Stocks_SellWriteFailureKeepsWalletLifetimeTotalsExact) {
+    fake::Persistence store;
+    gta6::features::Wallet wallet;
+    wallet.SetPersistence(&store);
+    CHECK(wallet.Credit(10000, "seed") == gta6::ports::CreditResult::Credited);
+    gta6::ports::Services services;
+    services.economy = &wallet;
+    services.persistence = &store;
+    gta6::features::Stocks stocks(services);
+    stocks.SetPersistence(&store);
+    CHECK(stocks.RegisterTicker("LCN1", "Liberty City National", 120));
+
+    store.fail_write_name = gta6::features::Stocks::kFileName;
+    const auto failed_buy = stocks.Buy("LCN1", 10);
+    CHECK_EQ(failed_buy.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK_EQ(wallet.Balance(), 10000);
+    CHECK_EQ(wallet.TotalSpent(), 0);
+    CHECK_EQ(wallet.TotalEarned(), 10000);
+
+    store.fail_write_name.clear();
+    CHECK_EQ(stocks.Buy("LCN1", 10).status, gta6::features::StockStatus::Succeeded);
+    CHECK_EQ(wallet.Balance(), 8800);
+    CHECK_EQ(wallet.TotalSpent(), 1200);
+    CHECK_EQ(wallet.TotalEarned(), 10000);
+
+    store.fail_write_name = gta6::features::Stocks::kFileName;
+    const auto failed_sell = stocks.Sell("LCN1", 10);
+    CHECK_EQ(failed_sell.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK_EQ(stocks.HoldingsAt(0), 10);
+    CHECK_EQ(wallet.Balance(), 8800);
+    CHECK_EQ(wallet.TotalSpent(), 1200);
+    CHECK_EQ(wallet.TotalEarned(), 10000);
+
+    gta6::features::Wallet reloaded;
+    reloaded.SetPersistence(&store);
+    CHECK(reloaded.Load());
+    CHECK_EQ(reloaded.Balance(), 8800);
+    CHECK_EQ(reloaded.TotalSpent(), 1200);
+    CHECK_EQ(reloaded.TotalEarned(), 10000);
+}
+
+TEST(Stocks_SellRefusalFromWalletNamesTheRealReason) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    auto& st = rig.node().stocks();
+    CHECK_EQ(st.Buy(st.SymbolAt(0), 10).status, gta6::features::StockStatus::Succeeded);
+    rig.economy.credit_refused = true;
+    const auto sell = st.Sell(st.SymbolAt(0), 10);
+    CHECK_EQ(sell.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK(std::strstr(sell.message, "refused") != nullptr);
+    CHECK_EQ(st.HoldingsAt(0), 10);
+}
+
+TEST(Stocks_ReplayRefundsADebitedBuyIntent) {
+    std::map<std::string, std::string> files;
+    files["stock_trade.dat"] =
+        "STOCK_INTENT_SCHEMA=1\nSTATE=DEBITED\nOP=BUY\nSYMBOL=LCN1\nQTY=10\nAMOUNT=1200\n"
+        "AFTER_HOLDINGS=10\nAFTER_SPENT=1200\nAFTER_REALISED=0\n";
+    StoredRig rig(files, 8800);
+    CHECK_EQ(rig.economy.cash, 10000);
+    CHECK_EQ(rig.economy.refund_calls, 1);
+    CHECK(rig.world.persistence.files.find("stock_trade.dat") ==
+          rig.world.persistence.files.end());
+    CHECK_EQ(rig.node().stocks().HoldingsAt(0), 0);
+}
+
+TEST(Stocks_ReplayReversesACreditedSellIntent) {
+    std::map<std::string, std::string> files;
+    files["stocks.dat"] =
+        "STOCKS_SCHEMA=1\nRNG=4242\nSPENT=1200\nREALISED=0\nTICKERS=3\n"
+        "TICKER=LCN1|120|10\nTICKER=LCN2|75|0\nTICKER=BETA|240|0\n";
+    files["stock_trade.dat"] =
+        "STOCK_INTENT_SCHEMA=1\nSTATE=CREDITED\nOP=SELL\nSYMBOL=LCN1\nQTY=10\nAMOUNT=1200\n"
+        "AFTER_HOLDINGS=0\nAFTER_SPENT=1200\nAFTER_REALISED=1200\n";
+    StoredRig rig(files, 10000);
+    CHECK_EQ(rig.economy.cash, 8800);
+    CHECK_EQ(rig.economy.reverse_credit_calls, 1);
+    CHECK(rig.world.persistence.files.find("stock_trade.dat") ==
+          rig.world.persistence.files.end());
+    CHECK_EQ(rig.node().stocks().HoldingsAt(0), 10);
+}
+
+TEST(Stocks_ReplayClearsACompletedIntentWithoutUndoing) {
+    std::map<std::string, std::string> files;
+    files["stocks.dat"] =
+        "STOCKS_SCHEMA=1\nRNG=4242\nSPENT=1200\nREALISED=0\nTICKERS=3\n"
+        "TICKER=LCN1|120|10\nTICKER=LCN2|75|0\nTICKER=BETA|240|0\n";
+    files["stock_trade.dat"] =
+        "STOCK_INTENT_SCHEMA=1\nSTATE=DEBITED\nOP=BUY\nSYMBOL=LCN1\nQTY=10\nAMOUNT=1200\n"
+        "AFTER_HOLDINGS=10\nAFTER_SPENT=1200\nAFTER_REALISED=0\n";
+    StoredRig rig(files, 8800);
+    CHECK_EQ(rig.economy.cash, 8800);
+    CHECK_EQ(rig.economy.refund_calls, 0);
+    CHECK(rig.world.persistence.files.find("stock_trade.dat") ==
+          rig.world.persistence.files.end());
+}
+
+TEST(Stocks_BlockTradingWhenRollbackCannotBePersisted) {
+    Rig rig;
+    rig.economy.cash = 10000;
+    rig.world.persistence.fail_write_name = "stocks.dat";
+    rig.economy.fail_refund = true;
+    auto& st = rig.node().stocks();
+    const auto failed = st.Buy(st.SymbolAt(0), 10);
+    CHECK_EQ(failed.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK_EQ(st.HoldingsAt(0), 0);
+
+    rig.world.persistence.fail_write_name.clear();
+    rig.economy.fail_refund = false;
+    const auto blocked = st.Buy(st.SymbolAt(0), 10);
+    CHECK_EQ(blocked.status, gta6::features::StockStatus::PersistenceFailed);
+    CHECK(std::strstr(blocked.message, "blocked") != nullptr);
+    CHECK_EQ(st.HoldingsAt(0), 0);
 }
 
 // ---- entry point -----------------------------------------------------------

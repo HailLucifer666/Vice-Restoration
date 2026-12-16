@@ -28,7 +28,8 @@ bool Wallet::TrySpend(int amount, const char* /*reason*/) {
     const int previous_spent = total_spent_;
 
     balance_ -= amount;
-    total_spent_ = SaturatingTotal(total_spent_, amount);
+    const int new_spent = SaturatingTotal(total_spent_, amount);
+    total_spent_ = new_spent;
 
     if (!Save()) {
         // Never leave the player debited for a purchase that did not stick.
@@ -36,6 +37,8 @@ bool Wallet::TrySpend(int amount, const char* /*reason*/) {
         total_spent_ = previous_spent;
         return false;
     }
+    last_spend_amount_ = amount;
+    last_spend_applied_ = new_spent - previous_spent;
     return true;
 }
 
@@ -49,13 +52,16 @@ ports::CreditResult Wallet::Credit(int amount, const char* /*reason*/) {
     const int previous_earned = total_earned_;
 
     balance_ += amount;
-    total_earned_ = SaturatingTotal(total_earned_, amount);
+    const int new_earned = SaturatingTotal(total_earned_, amount);
+    total_earned_ = new_earned;
 
     if (!Save()) {
         balance_ = previous_balance;
         total_earned_ = previous_earned;
         return ports::CreditResult::WalletWriteFailed;
     }
+    last_credit_amount_ = amount;
+    last_credit_applied_ = new_earned - previous_earned;
     return ports::CreditResult::Credited;
 }
 
@@ -68,17 +74,50 @@ ports::RefundResult Wallet::Refund(int amount, const char* /*reason*/) {
 
     const int previous_balance = balance_;
     const int previous_spent = total_spent_;
+    const bool matched = (amount == last_spend_amount_);
+    const int applied = matched ? last_spend_applied_ : amount;
 
     balance_ += amount;
     // A refund reverses a debit. It is not income: TotalEarned must not move,
-    // or every failed purchase inflates lifetime earnings.
-    total_spent_ -= amount;
+    // or every failed purchase inflates lifetime earnings. Subtract only what
+    // the spend actually added, so a saturated counter cannot undercount.
+    total_spent_ -= applied;
     if (total_spent_ < 0) total_spent_ = 0;
 
     if (!Save()) {
         balance_ = previous_balance;
         total_spent_ = previous_spent;
         return ports::RefundResult::WalletWriteFailed;
+    }
+    if (matched) {
+        last_spend_amount_ = -1;
+        last_spend_applied_ = 0;
+    }
+    return ports::RefundResult::Refunded;
+}
+
+ports::RefundResult Wallet::ReverseCredit(int amount, const char* /*reason*/) {
+    if (corrupt_ || amount <= 0) return ports::RefundResult::Refused;
+    // Cannot reverse more income than the wallet still holds.
+    if (balance_ < amount) return ports::RefundResult::Refused;
+
+    const int previous_balance = balance_;
+    const int previous_earned = total_earned_;
+    const bool matched = (amount == last_credit_amount_);
+    const int applied = matched ? last_credit_applied_ : amount;
+
+    balance_ -= amount;
+    total_earned_ -= applied;
+    if (total_earned_ < 0) total_earned_ = 0;
+
+    if (!Save()) {
+        balance_ = previous_balance;
+        total_earned_ = previous_earned;
+        return ports::RefundResult::WalletWriteFailed;
+    }
+    if (matched) {
+        last_credit_amount_ = -1;
+        last_credit_applied_ = 0;
     }
     return ports::RefundResult::Refunded;
 }
@@ -159,6 +198,10 @@ bool Wallet::ParseBytes(char* text, std::size_t /*bytes*/) {
 
 bool Wallet::Load() {
     corrupt_ = false;
+    last_spend_amount_ = -1;
+    last_spend_applied_ = 0;
+    last_credit_amount_ = -1;
+    last_credit_applied_ = 0;
     if (store_ == nullptr) return false;
 
     char text[512];

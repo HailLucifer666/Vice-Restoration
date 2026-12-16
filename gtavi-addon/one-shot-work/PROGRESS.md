@@ -316,3 +316,27 @@ PASS; release ASI `4821584706d12a4be3347c8c7baeb9bc7272573802037ee35275ef557c02b
 
 **Live two-launch acceptance: NOT RUN.** The `observed:1`–`observed:6` lines
 above remain empty until the operator plays the six steps on the v1.0.0 build.
+
+---
+
+## Post-release audit fixes — 2026-12-16
+
+A read-only audit of the v1.0.0 diff found 14 findings (stock overflow /
+free-share math, wallet lifetime-counter drift on rollback, no trade intent
+journal, control-byte corruption in README and the port contract, installer
+missing backup/rollback, CI path-filter gap, toolchain diagnostics, and docs
+accuracy). All are fixed on `fix/v1.0.0-audit-findings` `127b118`, merged into
+`main`; tag `v1.0.0` and the release asset were replaced with the corrected
+build.
+
+Final tree: `cmake\test.bat` **217/217 (2632 checks)**; `sh cmake/mutation-probe.sh`
+**105/105 caught, 0 missed**; `cmake\deploy.bat --self-test` PASS;
+`install.ps1 -SelfTest` PASS (including new partial-install rollback and
+`-SkipTheme` cases); ASI
+`6c88427a44508a3a814490d7f45a1b370e889439bb0918239af92ded6d131f71` (369,152
+bytes); `ViceRestoration-v1.0.0.zip` 453,285 bytes, SHA-256
+`623ebdec0b14079a896711f264af3071a0892a6f04ded95812877b28a898a337`; C#
+`.\build.ps1` 136/136; `dumpbin` 3 exports / `ViceHook.dll` + `KERNEL32.dll`.
+
+**Live two-launch acceptance: still NOT RUN.** `observed:1`–`observed:6` remain
+empty.

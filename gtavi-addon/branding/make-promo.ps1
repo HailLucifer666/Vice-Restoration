@@ -37,8 +37,8 @@ function Write-Badge([string]$name, [string]$label, [string]$value, [string]$col
 Write-Badge 'vi-release.svg' 'release'    'v1.0.0'       '#FF3FA4' 240 85
 Write-Badge 'vi-game.svg'   'game'        'GTA VI 1.0.2.1' '#2DD4BF' 280 110
 Write-Badge 'vi-host.svg'   'tested on'   'Larp + Vodka'   '#2DD4BF' 300 130
-Write-Badge 'vi-tests.svg'  'addon tests' '206/206'        '#FF3FA4' 280 120
-Write-Badge 'vi-probes.svg' 'probes'      '99/99 caught'   '#2DD4BF' 280 110
+Write-Badge 'vi-tests.svg'  'addon tests' '217/217'        '#FF3FA4' 280 120
+Write-Badge 'vi-probes.svg' 'probes'      '105/105 caught' '#2DD4BF' 280 110
 
 # ---- helpers ---------------------------------------------------------------
 function Draw-Palm($g, [double]$x, [double]$baseY, [double]$height, $color) {

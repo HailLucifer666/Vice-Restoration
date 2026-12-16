@@ -117,3 +117,36 @@ above stay empty until the operator plays.
 | Legacy C# suite | PASS | `.\build.ps1` → **136 passed, 0 failed** |
 | Addon CI | PASS | `.github/workflows/addon.yml` run `49801767935` on `v1/slice5-addon-ci`: tests, build, deploy self-test, installer self-test all green |
 | Merge / tag / push / release | after this record | one `--no-ff` merge into `main`, annotated tag `v1.0.0`, push `main` + tag to `https://github.com/HailLucifer666/Vice-Restoration.git`, GitHub Release with the zip |
+
+---
+
+## Post-release audit fixes — 2026-12-16
+
+A read-only audit of `83934fb..a848d16` found 14 findings; all fixed and the
+build replaced before v1.0.0 was distributed. Fixes: stock overflow/cap math
+(64-bit cost/proceeds/portfolio), `stock_trade.dat` intent journal with
+load-time reconciliation, `IEconomyService::ReverseCredit` and saturation-aware
+counter reversal, `RNG=0` rejected, accurate Sell refusal text, README and
+contract control-byte corruption removed and guarded by
+`Docs_HaveNoControlCharacters`, the exact `kerosene_addon_init` log line and
+`GTAVI_KEROSENE_LOCATIONS` variable documented behind the brand-guard
+allowlist, installer backup/rollback and `-SkipTheme` without a `themes`
+folder, `docs/**` in the addon CI path filter, and clearer standard-toolchain
+diagnostics.
+
+Final tree evidence (`fix/v1.0.0-audit-findings` `127b118`, merged into `main`):
+- `cmake\test.bat` → **217/217 tests (2632 checks)**
+- `sh cmake/mutation-probe.sh` → **105/105 probes caught, 0 missed**
+- `cmake\build.bat` → ASI 369,152 bytes, SHA-256
+  `6c88427a44508a3a814490d7f45a1b370e889439bb0918239af92ded6d131f71`
+- `cmake\deploy.bat --self-test` PASS; stage = dist; manifest: ASI `6c88427a…`,
+  `locations.csv` `cc536790…`, `catalogue.csv` `f35a1361…`
+- `install.ps1 -SelfTest` PASS (adds partial-install rollback and
+  SkipTheme-without-themes cases)
+- `cmake\package.bat` → `ViceRestoration-v1.0.0.zip`, 453,285 bytes, SHA-256
+  `623ebdec0b14079a896711f264af3071a0892a6f04ded95812877b28a898a337`
+- `dumpbin` unchanged: 3 exports, `ViceHook.dll` + `KERNEL32.dll`
+- `.\build.ps1` (C#) 136/136; addon CI on main/tag re-verified after push
+
+The earlier v1.0.0 gate row hashes are superseded by this section; tag `v1.0.0`
+was replaced. **Live six-step acceptance remains NOT RUN.**

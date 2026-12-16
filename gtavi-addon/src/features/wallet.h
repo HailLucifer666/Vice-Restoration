@@ -47,6 +47,7 @@ public:
     bool TrySpend(int amount, const char* reason) override;
     ports::CreditResult Credit(int amount, const char* reason) override;
     ports::RefundResult Refund(int amount, const char* reason) override;
+    ports::RefundResult ReverseCredit(int amount, const char* reason) override;
 
     // ---- wallet management -------------------------------------------------
     // Adds money and persists. Returns false only when the write failed, in
@@ -68,6 +69,13 @@ private:
     int total_spent_ = 0;
     int total_earned_ = 0;
     bool corrupt_ = false;
+    // The amount actually applied to the lifetime counters by the most recent
+    // spend/credit, so an immediate refund/reversal can undo a saturated
+    // counter without drifting below its previous value. Transient only.
+    int last_spend_amount_ = -1;
+    int last_spend_applied_ = 0;
+    int last_credit_amount_ = -1;
+    int last_credit_applied_ = 0;
 };
 
 }  // namespace gta6::features

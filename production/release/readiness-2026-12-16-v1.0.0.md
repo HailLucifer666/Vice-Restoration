@@ -75,3 +75,40 @@ squash); annotated tag `v1.0.0` on the merged result; push `main` and `v1.0.0`
 to `https://github.com/HailLucifer666/Vice-Restoration.git`; GitHub Release
 `v1.0.0` with `ViceRestoration-v1.0.0.zip`; PortWatch submission payload
 prepared for the operator.
+
+---
+
+## Post-release audit correction — 2026-12-16
+
+A read-only audit of `83934fb..a848d16` found 14 findings. All are fixed on
+`fix/v1.0.0-audit-findings` (`127b118`), merged into `main`; tag `v1.0.0` and
+the GitHub Release asset were replaced before distribution. The fixes cover
+stock overflow/cap math, a `stock_trade.dat` intent journal with load-time
+reconciliation, `IEconomyService::ReverseCredit` and saturation-aware counter
+restoration, `RNG=0` rejection, accurate Sell refusal messages, docs
+control-byte repair with `Docs_HaveNoControlCharacters`, exact documented log
+line / env var names behind the brand-guard allowlist, installer backup and
+rollback plus `-SkipTheme` without a themes folder, `docs/**` in the addon CI
+path filter, and clearer standard-toolchain diagnostics.
+
+Re-run evidence on the final tree:
+
+- `cmake\test.bat` → **217/217 tests passed (2632 checks)**.
+- `sh cmake/mutation-probe.sh` → **probes caught: 105, missed: 0**, final
+  suite green.
+- `cmake\build.bat` → `build\dist\GTAVI-Restoration.asi`, 369,152 bytes,
+  SHA-256 `6c88427a44508a3a814490d7f45a1b370e889439bb0918239af92ded6d131f71`.
+- `cmake\deploy.bat --self-test` → PASS; `cmake\deploy.bat` stage = dist;
+  manifest: ASI `6c88427a…`, `locations.csv` `cc536790…`,
+  `catalogue.csv` `f35a1361…`.
+- `install.ps1 -SelfTest` → PASS including partial-install rollback and
+  `-SkipTheme` without themes.
+- `cmake\package.bat` → `build\release\ViceRestoration-v1.0.0.zip`, 453,285
+  bytes, SHA-256
+  `623ebdec0b14079a896711f264af3071a0892a6f04ded95812877b28a898a337`.
+- `dumpbin -exports` / `-dependents` unchanged (3 addon entry points;
+  `ViceHook.dll` + `KERNEL32.dll`); legacy `.\build.ps1` 136/136.
+
+Verdict remains **PASS WITH NOTES**; the live six-step two-launch acceptance
+(`observed:1`–`observed:6`) is still NOT RUN and remains the operator's next
+check.
