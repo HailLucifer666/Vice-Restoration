@@ -1,4 +1,4 @@
-# GTA VI Restoration Addon
+# Vice Restoration (GTA VI Kerosene addon)
 
 A Kerosene addon for GTA VI (Xbox Series build 1.0.2.1) running under Larp.
 It is a C++ rewrite of the gameplay systems in the GTA V overhaul in this repo —
@@ -6,9 +6,9 @@ car theft, wanted/heat, pocket arsenal, garages, personal vehicle, insurance, th
 car shop, properties, taxi, dispatch, stocks — rebuilt against the GTA VI native
 API, not ported line by line.
 
-The GTA V behavioural suite (170 tests, `../tests/ClassicGTA.Tests`) is the
-contract: every C++ behaviour is expected to mirror a C# test. See
-[`docs/GTAVI_PORT_CONTRACT.md`](docs/GTAVI_PORT_CONTRACT.md).
+The GTA V behavioural suite (136 registered tests at this commit,
+`../tests/ClassicGTA.Tests`) is the contract: every C++ behaviour is expected
+to mirror a C# test. See [`docs/GTAVI_PORT_CONTRACT.md`](docs/GTAVI_PORT_CONTRACT.md).
 
 ## Status
 
@@ -19,13 +19,14 @@ reason rather than half-working, and both are recorded in the contract.
 | What | State |
 |---|---|
 | Builds to `GTAVI-Restoration.asi` | yes |
-| Headless test suite | 106 tests, 1655 checks |
-| Mutation probes proving the suite can fail | 42 of 42 caught |
-| Kerosene page | 38 rows across 8 sections, 2 lists |
+| Headless test suite | 198 tests, 2477 checks |
+| Mutation probes proving the suite can fail | 89 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
+| Kerosene page | Vice Restoration — 41 rows across 9 sections, 2 lists |
+| Menu theme | Vice Neon pack in [`branding/`](branding/README.md): own banner, logo, background and palette; host marks turned off |
 | Car Theft | wired to real natives |
 | Wanted + Pay 'n' Spray | wired; decay clears only (no setter exists) |
 | Garages + insurance ledger | logic, persistence and reconciliation complete |
-| Personal-vehicle delivery | wired: model keys from Kerosene's `vehicles.txt`; the spawn itself awaits its first live run |
+| Personal-vehicle delivery | wired: model keys, road-node position and the node's heading; the spawn itself awaits its first live run |
 | Blackjack | complete rules, 3:2 naturals, push and bust |
 | Stocks | buy/sell/tick, deterministic prices |
 | Arsenal bulk grant / equip-allow | **blocked: natives absent on 1.0.2.1** |
@@ -42,9 +43,10 @@ reason rather than half-working, and both are recorded in the contract.
 | `NETWORK_IS_SESSION_STARTED` | absent | Online treated as offline (documented assumption) |
 | ViceHook `spawnVehicle` script-program lookup | Kerosene documents it failing on some 1.0.2.1 builds and ships its own replacement | a delivery may be refused; the log names the cause and the player is told the engine refused it |
 
-Every primitive the addon expects is enumerated in `game::NativeGaps`, counted in
-`ViceHook.log` as `N/11 native gaps`, and shown in the self-test row. Nothing
-fails silently.
+Every primitive the addon expects is enumerated in `game::NativeGaps` and
+logged at startup as `N/11 native gaps` (10/11 today: `SET_MAX_WANTED_LEVEL`
+exists). The count is not in the self-test row; `tests/test_main.cpp` pins it
+against the bundled header. Nothing fails silently.
 
 ## Layout
 
@@ -99,9 +101,12 @@ Two consequences worth knowing:
 
 ## Deploy
 
-See [`docs/DEPLOY.md`](docs/DEPLOY.md). Short version: copy
-`build\dist\GTAVI-Restoration.asi` into the game's `Larp\mods` folder next to
-`Kerosene.asi`, then press **Insert** in game.
+See [`docs/DEPLOY.md`](docs/DEPLOY.md). Short version: run
+`cmake\deploy.bat`, then `cmake\deploy.bat --install "<...>\Larp\mods" --yes`
+(the folder holding `Kerosene.asi`, not the Larp root). It copies the ASI
+**and** `locations.csv`/`catalogue.csv` and verifies their hashes; the ASI
+alone leaves the garage and shop disabled. Install the theme with
+`branding\install-branding.ps1` (game closed). Then press **Insert** in game.
 
 ## Licences
 

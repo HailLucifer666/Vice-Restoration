@@ -51,7 +51,11 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     // The game layer reports the ports ViceHook can serve; Wiring replaces the
     // two Kerosene owns (persistence, economy) or leaves them honestly null.
     gta6::ports::Services services = gta6::game::InstallViceHookServices();
-    return Get().Init(api, g_wiring.Build(api, services));
+    const gta6::ports::Services built = g_wiring.Build(api, services);
+    // The spawn path refuses a model token the table cannot resolve, so the
+    // table must be visible to the adapter as well as to the ledger.
+    gta6::game::SetModelCatalog(built.catalog);
+    return Get().Init(api, built);
 }
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) { Get().Shutdown(); }

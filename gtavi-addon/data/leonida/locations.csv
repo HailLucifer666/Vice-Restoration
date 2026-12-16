@@ -1,0 +1,15 @@
+# GTA VI Restoration — purchasable properties.
+# id: permanent ledger key. Saves reference it; never rename a row.
+# source_id/x/y: copied from Kerosene's installed locations.txt.
+# Data: "GTA VI Landmarks Data", gtadb.org contributors (map.gtadb.org),
+#   via Kerosene's locations.txt, CC BY 4.0.
+#   Changes: filtered to three rows, stable ledger ids added, radii, slot
+#   counts and prices chosen for this mod. Prices are illustrative.
+#   Snapshot: installed locations.txt SHA-256
+#   e522c91b1dcfad41f8a5bf358ed011f378d6dfc12cf9811d56bb9da9d7138eb0 (2026-12-15).
+# z_source=ground: Kerosene stores z=0 meaning "find the ground", so no
+#   measured height exists and proximity must use horizontal distance only.
+id,source_id,name,x,y,z_source,radius_m,slots,price
+garage.port_gellhorn,L2423,Banner Parking Garage,-1680.1,-695.5,ground,40,6,30000
+safehouse.leonida_keys,L2731,Vercetti Estate,906.3,661.1,ground,40,4,150000
+garage.grassrivers,L1495,Paradise Garage,-4088.0,-2424.2,ground,40,4,34900

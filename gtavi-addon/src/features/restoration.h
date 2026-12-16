@@ -77,6 +77,13 @@ public:
     bool SetSwitch(Switch which, bool on);
     void SetMaster(bool on);
 
+    // Startup restore. Called once by Instance::Init after the definitions are
+    // registered and before the page is built, so every readout reflects disk.
+    // Full restart only: a hot reload in the same process may still have a live
+    // personal vehicle, and reconciling that needs a handle hand-off (out of
+    // scope; the ledger normalises Out to Stored on load).
+    LoadOutcome Restore() { return garage_.LoadState(); }
+
     // The scheduler, driven by the addon's per-frame tick.
     void Tick(double dt_seconds);
 
@@ -95,19 +102,25 @@ public:
     // Why an effect will not run right now, or nullptr when it may.
     const char* BlockReason() const;
 
+    // Why the property table is unusable, or "" when it loaded. Shown on the
+    // garage row so a missing CSV is a stated cause, not an empty menu.
+    const char* DataError() const { return data_error_; }
+    // Why the priced catalogue is unusable, or "" when it loaded.
+    const char* CatalogueError() const { return catalogue_error_; }
+
 private:
     void SetError(const char* message);
 
-    // Registers garages, the vehicle catalogue and three tickers. The catalogue
-    // is built from Kerosene's vehicles.txt when the model table loaded, so the
-    // names are real Leonida models and the keys are the game's; with no table
-    // the four placeholders keep the ledger mechanics exercisable and the menu
-    // says delivery is unavailable. Prices are placeholders in both cases
-    // (docs/GTAVI_PORT_CONTRACT.md section 4).
+    // Registers garages from data/leonida/locations.csv, the vehicle catalogue
+    // from Kerosene's vehicles.txt, and three tickers. A missing or invalid
+    // property table registers nothing: the garage refuses with DataError()
+    // instead of selling invented locations.
     void SeedCatalogue();
 
     ports::Services services_{};
     State state_{};
+    char data_error_[192] = {};
+    char catalogue_error_[192] = {};
 
     CarTheft car_theft_;
     Wanted wanted_;

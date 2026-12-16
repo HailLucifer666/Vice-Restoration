@@ -1,6 +1,9 @@
 #include "kerosene/pages.h"
 
 #include <cstdio>
+#include <cstring>
+
+#include "kerosene/delivery.h"
 
 namespace gta6::kerosene {
 namespace {
@@ -18,13 +21,24 @@ void Notify(PageContext* c, const char* text) {
     if (c != nullptr && c->api != nullptr) c->api->Notify(text);
 }
 
-// Option text for the list rows. The strings point into the catalogue the
-// Restoration owns, which lives as long as the process, so Kerosene can hold
-// them across frames without a copy.
-const char* g_vehicle_options[features::GarageLedger::kMaxListings] = {};
-const char* g_ticker_options[features::Stocks::kMaxTickers] = {};
-uint32_t g_vehicle_count = 0;
-uint32_t g_ticker_count = 0;
+// Money for a row label only: 30000 -> "30,000". Persistence and logs stay
+// numeric. A page label without separators reads like a different number.
+void FormatMoney(char* out, std::size_t capacity, int amount) {
+    if (out == nullptr || capacity == 0) return;
+    char digits[24];
+    std::snprintf(digits, sizeof digits, "%d", amount < 0 ? -amount : amount);
+    const int length = static_cast<int>(std::strlen(digits));
+    int written = 0;
+    if (amount < 0 && written < static_cast<int>(capacity) - 1) out[written++] = '-';
+    for (int i = 0; i < length && written < static_cast<int>(capacity) - 1; ++i) {
+        out[written++] = digits[i];
+        const int remaining = length - 1 - i;
+        if (remaining > 0 && remaining % 3 == 0 && written < static_cast<int>(capacity) - 1) {
+            out[written++] = ',';
+        }
+    }
+    out[written] = '\0';
+}
 
 void OnMaster(void* user, int32_t value) {
     if (features::Restoration* r = R(user); r != nullptr) r->SetMaster(value != 0);
@@ -105,8 +119,14 @@ void ShowGarage(void* user, char* out, uint32_t capacity) {
         return;
     }
     const features::GarageLedger& g = r->garage();
+    if (g.GarageCount() == 0) {
+        std::snprintf(out, capacity, "unavailable: %s",
+                      r->DataError()[0] != '\0' ? r->DataError() : "no property data");
+        return;
+    }
     if (g.corrupt()) {
-        std::snprintf(out, capacity, "LEDGER CORRUPT - refusing all garage changes");
+        std::snprintf(out, capacity, "LEDGER CORRUPT (%s) - refusing all garage changes",
+                      g.LastLoadDetail());
         return;
     }
     int owned = 0;
@@ -115,9 +135,10 @@ void ShowGarage(void* user, char* out, uint32_t capacity) {
         if (def != nullptr && def->owned) ++owned;
     }
     const int destroyed = g.DestroyedCount();
-    std::snprintf(out, capacity, "owned %d - stored %d - out %s - destroyed %d - claim $%d", owned,
+    std::snprintf(out, capacity, "owned %d - stored %d - out %s - destroyed %d - claim $%d%s", owned,
                   g.StoredCount(features::Owner::Unknown, false), g.HasActiveOut() ? "yes" : "no",
-                  destroyed, g.PendingClaimFee());
+                  destroyed, g.PendingClaimFee(),
+                  g.LastLoad() == features::LoadOutcome::Recovered ? " - recovered from backup" : "");
 }
 
 void OnGrantArsenal(void* user) {
@@ -144,17 +165,38 @@ void OnBribe(void* user) {
     Notify(c, r->wanted().last_message());
 }
 
-void BuyGarage(void* user, const char* content_id) {
+void SetClockTo(void* user, double hours) {
     PageContext* c = Ctx(user);
     features::Restoration* r = R(user);
     if (r == nullptr) return;
-    const features::OpResult result = r->garage().TryBuyGarage(content_id);
-    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
+    ports::IWorldService* world = r->services().world;
+    if (world == nullptr) {
+        Notify(c, "Clock unavailable: the world seam is not wired.");
+        return;
+    }
+    world->SetClockHours(hours);
 }
 
-void BuyPortGellhorn(void* user) { BuyGarage(user, "garage.port_gellhorn"); }
-void BuyKeysSafehouse(void* user) { BuyGarage(user, "safehouse.leonida_keys"); }
-void BuyGrassrivers(void* user) { BuyGarage(user, "garage.grassrivers"); }
+void OnMorning(void* user) { SetClockTo(user, 7.0); }
+void OnSunset(void* user) { SetClockTo(user, 19.0); }
+
+// One row per property, resolved from the definition at the moment it is
+// pressed. The context carries an index, never a content id the page may have
+// copied from stale data.
+void OnBuyGarageAt(void* user) {
+    auto* button = static_cast<PageContext::GarageButton*>(user);
+    if (button == nullptr || button->page == nullptr) return;
+    PageContext* c = button->page;
+    features::Restoration* r = c->restoration;
+    if (r == nullptr) return;
+    const features::GarageDef* def = r->garage().GarageAt(button->index);
+    if (def == nullptr) {
+        Notify(c, "That property is no longer available.");
+        return;
+    }
+    const features::OpResult result = r->garage().TryBuyGarage(def->content_id);
+    Notify(c, result.message);
+}
 
 void OnBuySelectedVehicle(void* user, int32_t index) {
     PageContext* c = Ctx(user);
@@ -169,26 +211,16 @@ void OnBuySelectedVehicle(void* user, int32_t index) {
     if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
 }
 
-void CallVehicleJob(void* user) {
-    PageContext* c = Ctx(user);
-    features::Restoration* r = R(user);
-    if (r == nullptr) return;
-    const features::OpResult result = r->garage().TryCallPersonalVehicle();
-    if (c != nullptr && c->api != nullptr) c->api->Notify(result.message);
-}
-
 void OnCallVehicle(void* user) {
     PageContext* c = Ctx(user);
-    features::Restoration* r = R(user);
-    if (r == nullptr) return;
     if (c == nullptr || c->api == nullptr) return;
-
-    // Delivery asks the engine to load a model and then waits for it, which is
-    // legal only on Kerosene's worker fiber. Doing it here would stall the menu
-    // for up to five seconds.
-    if (c->api->PostJob("Delivering the personal vehicle", &CallVehicleJob, user) != KEROSENE_OK) {
-        c->api->Notify("Delivery unavailable: Kerosene refused the worker job.");
+    if (c->delivery == nullptr) {
+        Notify(c, "Delivery unavailable: the addon is not active.");
+        return;
     }
+    // The coordinator validates on this fiber, posts only the wait/spawn to
+    // Kerosene's worker fiber, and applies the result on a later UI tick.
+    c->delivery->PostPersonalVehicle();
 }
 
 void OnStoreVehicle(void* user) {
@@ -321,14 +353,19 @@ void TopUp(void* user, int amount) {
 
     ports::IEconomyService* economy = r->services().economy;
     const int before = economy->Cash();
-    economy->Credit(amount, "WalletTopUp");
+    const ports::CreditResult credit = economy->Credit(amount, "WalletTopUp");
     const int after = economy->Cash();
 
     char text[128];
-    if (after == before) {
-        // Credit is silent on failure by design; surfacing it here is what stops
-        // a failed write looking like a successful top-up.
-        std::snprintf(text, sizeof text, "Top-up failed: wallet could not be saved.");
+    if (credit != ports::CreditResult::Credited) {
+        const char* reason = "wallet could not be saved";
+        if (economy->IsCorrupt()) {
+            reason = "wallet is corrupt";
+        } else if (credit == ports::CreditResult::Refused &&
+                   before > ports::IEconomyService::kMaxBalance - amount) {
+            reason = "the wallet would exceed its limit";
+        }
+        std::snprintf(text, sizeof text, "Top-up failed: %s.", reason);
     } else {
         std::snprintf(text, sizeof text, "Wallet: $%d", after);
     }
@@ -355,7 +392,7 @@ void OnSelfTestRow(void* user) {
                   caps.persistence ? 1 : 0, caps.notify ? 1 : 0,
                   blocked != nullptr ? blocked : "ready");
 
-    c->api->Notify("Restoration: self-test OK");
+    c->api->Notify("Vice Restoration: self-test OK");
     c->api->Log(KEROSENE_LOG_INFO, text);
 }
 
@@ -413,47 +450,77 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
         api.AddAction(h.root, labels::kBribe,
                       "Charge $500 to clear your stars and Criminal Profile Heat.", &OnBribe, context);
 
+    // ---- world -------------------------------------------------------------
+    api.AddHeader(h.root, labels::kSectionWorld);
+    api.AddAction(h.root, labels::kMorning,
+                  "Sets the in-game clock to 07:00 and logs the time it set.", &OnMorning, context);
+    api.AddAction(h.root, labels::kSunset,
+                  "Sets the in-game clock to 19:00 and logs the time it set.", &OnSunset, context);
+
     // ---- garage ------------------------------------------------------------
     api.AddHeader(h.root, labels::kSectionGarage);
     h.info_garage = api.AddInfo(h.root, labels::kGarageStatus,
                                 "Garages owned, cars stored, whether one is out, and the claim fee.",
                                 &ShowGarage, context);
 
-    h.action_buy_g1 = api.AddAction(h.root, labels::kBuyGaragePortGellhorn,
-                                    "A six-slot garage on the coast. $30,000.", &BuyPortGellhorn, context);
-    h.action_buy_g2 = api.AddAction(h.root, labels::kBuyGarageKeys,
-                                    "A four-slot safehouse in the Keys. $150,000.", &BuyKeysSafehouse,
-                                    context);
-    h.action_buy_g3 = api.AddAction(h.root, labels::kBuyGarageGrassrivers,
-                                    "A four-slot garage inland. $34,900.", &BuyGrassrivers, context);
+    // One buy row per property in the loaded table. The label is built from
+    // the same row the purchase uses, so a price or name can never drift from
+    // what the ledger charges.
+    for (int i = 0; i < context->restoration->garage().GarageCount(); ++i) {
+        const features::GarageDef* def = context->restoration->garage().GarageAt(i);
+        if (def == nullptr) continue;
+        char money[24];
+        FormatMoney(money, sizeof money, def->price);
+        std::snprintf(context->garage_labels[i], sizeof context->garage_labels[i],
+                      "Buy %s ($%s)", def->name, money);
+        context->garage_buttons[i].page = context;
+        context->garage_buttons[i].index = i;
+        char description[160];
+        std::snprintf(description, sizeof description,
+                      "%d slots. Price is illustrative; the data file is the source.",
+                      def->slots);
+        h.action_buy_garage[i] = api.AddAction(h.root, context->garage_labels[i], description,
+                                               &OnBuyGarageAt, &context->garage_buttons[i]);
+    }
 
     // The list is the vehicle picker. Option text points into the catalogue the
-    // Restoration owns, so Kerosene can hold it without a copy.
-    g_vehicle_count = 0;
+    // Restoration owns, and the page owns the pointer array, so two instances
+    // cannot overwrite each other's list.
+    context->vehicle_count = 0;
     for (int i = 0; i < context->restoration->garage().ListingCount(); ++i) {
         const features::Listing* listing = context->restoration->garage().ListingAt(i);
         if (listing == nullptr) break;
-        g_vehicle_options[g_vehicle_count++] = listing->name;
+        // The price is shown before selection, and the label is owned by this
+        // page so two instances cannot share it.
+        char money[24];
+        FormatMoney(money, sizeof money, listing->price);
+        std::snprintf(context->vehicle_labels[context->vehicle_count],
+                      sizeof context->vehicle_labels[context->vehicle_count], "%s ($%s)",
+                      listing->name, money);
+        context->vehicle_options[context->vehicle_count] =
+            context->vehicle_labels[context->vehicle_count];
+        ++context->vehicle_count;
     }
-    if (g_vehicle_count > 0) {
+    if (context->vehicle_count > 0) {
         h.list_vehicle = api.AddList(
             h.root, labels::kBuyVehicle,
             context->restoration->garage().DeliverySupported()
-                ? "Real Leonida models from Kerosene's vehicles.txt. Prices are placeholders until "
-                  "the catalogue is priced. The mechanic delivers a bought car."
-                : "Placeholder catalogue: vehicles.txt was not found, so delivery is unavailable. "
+                ? "Models and prices come from data/leonida/catalogue.csv. An unknown model is "
+                  "refused before anything spawns."
+                : "Kerosene's vehicles.txt was not found, so delivery is unavailable. "
                   "Bought cars go into a garage slot only.",
-            g_vehicle_options, g_vehicle_count, 0, &OnBuySelectedVehicle, context);
+            context->vehicle_options, context->vehicle_count, 0, &OnBuySelectedVehicle, context);
     }
 
     h.action_call_vehicle = api.AddAction(h.root, labels::kCallVehicle,
-                                          "The mechanic delivers the selected stored car nearby.",
+                                          "The mechanic delivers the first stored car in one of "
+                                          "your garages. The Buy Vehicle list does not choose it.",
                                           &OnCallVehicle, context);
     h.action_store_vehicle =
         api.AddAction(h.root, labels::kStoreVehicle, "Store the personal vehicle at a garage you own.",
                       &OnStoreVehicle, context);
     h.action_save_vehicle = api.AddAction(h.root, labels::kSaveVehicle,
-                                          "Clone the car you are sitting in into a free garage slot.",
+                                          "Save the car you are sitting in into a free garage slot.",
                                           &OnSaveCurrentVehicle, context);
     h.action_claim = api.AddAction(h.root, labels::kClaim,
                                    "Pay 10% of the car's price (minimum $500) to restore a destroyed "
@@ -477,14 +544,16 @@ PageHandles BuildRestorationPage(const Api& api, PageContext* context) {
     h.info_stocks = api.AddInfo(h.root, labels::kStocksStatus,
                                 "Price of the first ticker and the whole portfolio's value.",
                                 &ShowStocks, context);
-    g_ticker_count = 0;
+    context->ticker_count = 0;
     for (int i = 0; i < context->restoration->stocks().TickerCount(); ++i) {
-        g_ticker_options[g_ticker_count++] = context->restoration->stocks().SymbolAt(i);
+        context->ticker_options[context->ticker_count++] =
+            context->restoration->stocks().SymbolAt(i);
     }
-    if (g_ticker_count > 0) {
+    if (context->ticker_count > 0) {
         h.list_stock = api.AddList(h.root, labels::kBuyStockList,
                                    "Pick a ticker, then buy ten shares at the current price.",
-                                   g_ticker_options, g_ticker_count, 0, &OnBuyStock, context);
+                                   context->ticker_options, context->ticker_count, 0, &OnBuyStock,
+                                   context);
     }
     api.AddAction(h.root, labels::kSellStock, "Sell ten shares of the first ticker.", &OnSellStock,
                   context);

@@ -25,10 +25,22 @@ inline void push(const T& v) {
 
 template <typename R, typename... A>
 inline R invoke(uint64_t id, A... args) {
+    // A missing native must not reach nativeCall(): ViceHook's table lookup
+    // fails closed, but the SDK's typed wrapper used to dereference whatever
+    // nativeCall returned anyway. Return R{} (zero/false) and let the caller's
+    // native_gaps gate explain the refusal.
+    if (nativeExists(id) == 0) {
+        if constexpr (!std::is_void_v<R>) {
+            return R{};
+        } else {
+            return;
+        }
+    }
     nativeInit(id);
     (push(args), ...);
     uint64_t* ret = nativeCall();
     if constexpr (!std::is_void_v<R>) {
+        if (ret == nullptr) return R{};
         R out{};
         if constexpr (std::is_same_v<R, bool>) {
             out = (ret[0] & 0xFF) != 0;

@@ -18,6 +18,12 @@ void CopyTruncated(char* out, std::size_t capacity, const char* text) {
 }
 }  // namespace
 
+bool Hand::AddCard(Card card) {
+    if (count < 0 || count >= kMaxCards) return false;
+    cards[count++] = card;
+    return true;
+}
+
 int Hand::Total() const {
     int total = 0;
     int aces = 0;
@@ -63,13 +69,20 @@ void Blackjack::Draw(Card* out) {
     out->suit = static_cast<Suit>(rng_ % 4u);
 }
 
+bool Blackjack::DrawInto(Hand& hand) {
+    if (hand.count < 0 || hand.count >= Hand::kMaxCards) return false;
+    Card card;
+    Draw(&card);
+    return hand.AddCard(card);
+}
+
 void Blackjack::SetMessage(const char* text) {
     CopyTruncated(last_message_, sizeof last_message_, text);
 }
 
 bool Blackjack::Deal(int bet) {
-    if (status_ == HandStatus::Playing) {
-        SetMessage("A hand is already live.");
+    if (status_ == HandStatus::Playing || settlement_pending_) {
+        SetMessage(settlement_pending_ ? "Settle the previous hand first." : "A hand is already live.");
         return false;
     }
     if (bet < kMinBet || bet > kMaxBet) {
@@ -95,13 +108,14 @@ bool Blackjack::Deal(int bet) {
     stake_ = bet;
     payout_ = 0;
     outcome_ = Outcome::None;
+    settlement_pending_ = false;
     status_ = HandStatus::Playing;
     ++rounds_;
 
-    Draw(&player_.cards[player_.count++]);
-    Draw(&dealer_.cards[dealer_.count++]);
-    Draw(&player_.cards[player_.count++]);
-    Draw(&dealer_.cards[dealer_.count++]);
+    DrawInto(player_);
+    DrawInto(dealer_);
+    DrawInto(player_);
+    DrawInto(dealer_);
 
     SetMessage("Cards dealt.");
 
@@ -119,7 +133,14 @@ bool Blackjack::Hit() {
         SetMessage("No live hand.");
         return false;
     }
-    Draw(&player_.cards[player_.count++]);
+    if (!DrawInto(player_)) {
+        // Full hand: stand instead of writing past the card array.
+        SetMessage("Hand limit reached; standing.");
+        status_ = HandStatus::Stood;
+        DealerPlay();
+        Settle();
+        return true;
+    }
     if (player_.IsBust()) {
         status_ = HandStatus::PlayerBust;
         Settle();
@@ -134,6 +155,11 @@ bool Blackjack::Hit() {
 }
 
 bool Blackjack::Stand() {
+    if (settlement_pending_) {
+        // Retry only the payout; the dealer and hand are already final.
+        Settle();
+        return true;
+    }
     if (status_ != HandStatus::Playing) {
         SetMessage("No live hand.");
         return false;
@@ -167,7 +193,12 @@ bool Blackjack::DoubleDown() {
         return false;
     }
     stake_ *= 2;
-    Draw(&player_.cards[player_.count++]);
+    if (!DrawInto(player_)) {
+        status_ = HandStatus::Stood;
+        DealerPlay();
+        Settle();
+        return true;
+    }
     if (player_.IsBust()) {
         status_ = HandStatus::PlayerBust;
         Settle();
@@ -181,57 +212,92 @@ bool Blackjack::DoubleDown() {
 
 void Blackjack::DealerPlay() {
     // Dealer draws to 17, standing on soft 17.
-    while (dealer_.Total() < 17 && dealer_.count < 12) {
-        Draw(&dealer_.cards[dealer_.count++]);
+    while (dealer_.Total() < 17 && dealer_.count < Hand::kMaxCards) {
+        if (!DrawInto(dealer_)) break;
     }
 }
 
+Outcome Blackjack::ResolveOutcome(const Hand& player, const Hand& dealer) {
+    if (player.IsBust()) return Outcome::DealerWins;
+    // Naturals resolve before comparing totals: a dealer natural beats a
+    // player's 3-card 21, and two naturals push.
+    if (player.IsBlackjack() && dealer.IsBlackjack()) return Outcome::Push;
+    if (player.IsBlackjack()) return Outcome::PlayerBlackjack;
+    if (dealer.IsBlackjack()) return Outcome::DealerWins;
+    if (dealer.IsBust()) return Outcome::PlayerWins;
+    const int player_total = player.Total();
+    const int dealer_total = dealer.Total();
+    if (player_total > dealer_total) return Outcome::PlayerWins;
+    if (player_total < dealer_total) return Outcome::DealerWins;
+    return Outcome::Push;
+}
+
 void Blackjack::Settle() {
-    status_ = HandStatus::Settled;
-
     ports::IEconomyService* economy = services_.economy;
-    const int player_total = player_.Total();
-    const int dealer_total = dealer_.Total();
+    const Outcome resolved = ResolveOutcome(player_, dealer_);
 
-    if (player_.IsBust()) {
-        outcome_ = Outcome::DealerWins;
-        payout_ = -stake_;
-        SetMessage("Bust. You lose.");
-        return;
-    }
-    if (player_.IsBlackjack() && !dealer_.IsBlackjack()) {
-        outcome_ = Outcome::PlayerBlackjack;
-        // 3:2 on the stake, plus the stake back.
+    auto credit_or_hold = [&](int amount, const char* reason) -> bool {
+        if (economy == nullptr) return false;
+        return economy->Credit(amount, reason) == ports::CreditResult::Credited;
+    };
+    auto hold_for_retry = [&]() {
+        status_ = HandStatus::Stood;
+        outcome_ = Outcome::None;
+        payout_ = 0;
+        settlement_pending_ = true;
+        SetMessage("Wallet could not record the payout; stand to retry.");
+    };
+
+    if (resolved == Outcome::PlayerBlackjack) {
         const int winnings = stake_ + (stake_ * 3) / 2;
-        if (economy != nullptr) economy->Credit(winnings, "BlackjackWin");
+        if (!credit_or_hold(winnings, "BlackjackWin")) {
+            hold_for_retry();
+            return;
+        }
+        status_ = HandStatus::Settled;
+        settlement_pending_ = false;
+        outcome_ = Outcome::PlayerBlackjack;
         payout_ = winnings - stake_;
         SetMessage("Blackjack! Paid 3:2.");
         return;
     }
-    if (dealer_.IsBust()) {
+    if (resolved == Outcome::PlayerWins) {
+        if (!credit_or_hold(stake_ * 2, "BlackjackWin")) {
+            hold_for_retry();
+            return;
+        }
+        status_ = HandStatus::Settled;
+        settlement_pending_ = false;
         outcome_ = Outcome::PlayerWins;
-        if (economy != nullptr) economy->Credit(stake_ * 2, "BlackjackWin");
         payout_ = stake_;
-        SetMessage("Dealer busts. You win.");
+        SetMessage(dealer_.IsBust() ? "Dealer busts. You win." : "You win.");
         return;
     }
-    if (player_total > dealer_total) {
-        outcome_ = Outcome::PlayerWins;
-        if (economy != nullptr) economy->Credit(stake_ * 2, "BlackjackWin");
-        payout_ = stake_;
-        SetMessage("You win.");
+    if (resolved == Outcome::Push) {
+        if (!credit_or_hold(stake_, "BlackjackPush")) {
+            hold_for_retry();
+            return;
+        }
+        status_ = HandStatus::Settled;
+        settlement_pending_ = false;
+        outcome_ = Outcome::Push;
+        payout_ = 0;
+        SetMessage(player_.IsBlackjack() ? "Push. Both have blackjack."
+                                         : "Push. Your stake is returned.");
         return;
     }
-    if (player_total < dealer_total) {
-        outcome_ = Outcome::DealerWins;
-        payout_ = -stake_;
+
+    status_ = HandStatus::Settled;
+    settlement_pending_ = false;
+    outcome_ = Outcome::DealerWins;
+    payout_ = -stake_;
+    if (player_.IsBust()) {
+        SetMessage("Bust. You lose.");
+    } else if (dealer_.IsBlackjack()) {
+        SetMessage("Dealer has blackjack.");
+    } else {
         SetMessage("Dealer wins.");
-        return;
     }
-    outcome_ = Outcome::Push;
-    if (economy != nullptr) economy->Credit(stake_, "BlackjackPush");
-    payout_ = 0;
-    SetMessage("Push. Your stake is returned.");
 }
 
 }  // namespace gta6::features

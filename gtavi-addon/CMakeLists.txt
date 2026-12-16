@@ -61,15 +61,19 @@ add_custom_target(vicehook_implib DEPENDS "${VICEHOOK_IMPLIB}")
 # ---------------------------------------------------------------------------
 add_library(restoration_core STATIC
     src/addon_core.cpp
+    src/data/leonida_data.cpp
+    src/data/vehicle_catalogue.cpp
     src/data/model_catalog.cpp
     src/features/arsenal.cpp
     src/features/blackjack.cpp
     src/features/car_theft.cpp
+    src/features/clock.cpp
     src/features/garage.cpp
     src/features/restoration.cpp
     src/features/stocks.cpp
     src/features/wallet.cpp
     src/features/wanted.cpp
+    src/kerosene/delivery.cpp
     src/kerosene/pages.cpp
     src/kerosene/persistence.cpp
     src/wiring.cpp

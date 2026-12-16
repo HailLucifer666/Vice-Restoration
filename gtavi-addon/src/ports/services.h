@@ -19,6 +19,11 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace gta6::data {
+class LeonidaData;
+class VehicleCatalogue;
+}
+
 namespace gta6::ports {
 
 // Mirrors the C# ProtagonistId. GTA VI's leads are Jason and Lucia; Shared and
@@ -71,6 +76,16 @@ struct IPlayerService {
     virtual void ClearCriminalProfileHeat() = 0;
 };
 
+// A road node and the direction traffic faces there. Position and heading travel
+// together: recomputing the heading from the player at spawn time is what made
+// every delivered car face the wrong way.
+struct RoadSpawn {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float heading = 0.0f;  // radians, the game's native unit for spawn calls
+};
+
 // ---- ICarTheftAdapter ------------------------------------------------------
 // The vehicle half. PV/garage methods land here in Phase 2.
 struct IVehicleService {
@@ -98,16 +113,21 @@ struct IVehicleService {
 
     virtual bool IsVehicleAliveWithModel(int vehicle_handle, const char* model_id) = 0;
     virtual bool GetVehiclePosition(int vehicle_handle, float* x, float* y, float* z) = 0;
-    virtual bool TryGetRoadSpawnNearPlayer(float min_distance, float max_distance, float* x,
-                                          float* y, float* z) = 0;
-    virtual bool SpawnPersonalVehicle(const char* model_id, float x, float y, float z,
-                                     int* out_handle) = 0;
+    virtual bool TryGetRoadSpawnNearPlayer(float min_distance, float max_distance,
+                                          RoadSpawn* out) = 0;
+    virtual bool SpawnPersonalVehicle(const char* model_id, const RoadSpawn& spawn,
+                                      int* out_handle) = 0;
     virtual bool TryGetCurrentPlayerVehicleInfo(int* out_handle, char* model_out,
                                                std::size_t model_capacity, bool* out_is_bike) = 0;
     // Ownership-aware cleanup. Deleting a borrowed or tracked entity is a bug, so
     // the engine only ever asks for these on entities it spawned itself.
     virtual void DeleteEntity(int vehicle_handle) = 0;
     virtual void MarkNoLongerNeeded(int vehicle_handle) = 0;
+    // Frees only the port's slot mapping; never touches the game entity. Used
+    // for stale/recycled handles where the handle may now name another car.
+    virtual void ReleaseHandleSlot(int vehicle_handle) = 0;
+    // Drops every slot at addon teardown so a re-init starts with a clean table.
+    virtual void ResetHandles() = 0;
 };
 
 // ---- IWeaponService --------------------------------------------------------
@@ -136,11 +156,26 @@ struct IWeaponService {
 };
 
 // ---- IEconomyService -------------------------------------------------------
+// Refund is separate from Credit on purpose: Credit is income and moves
+// TotalEarned, a refund reverses a debit and must not.
+enum class RefundResult : int { Refunded = 0, WalletWriteFailed = 1, Refused = 2 };
+enum class CreditResult : int { Credited = 0, WalletWriteFailed = 1, Refused = 2 };
+
 struct IEconomyService {
+    // One ceiling for writer and reader. A balance above this saves and then
+    // fails to parse on the next launch, which latches every money action off.
+    static constexpr int kMaxBalance = 100000000;
+
     virtual ~IEconomyService() = default;
     virtual int Cash() = 0;
+    virtual bool IsCorrupt() const = 0;
     virtual bool TrySpend(int amount, const char* reason) = 0;
-    virtual void Credit(int amount, const char* reason) = 0;
+    // Credits income. The result tells the caller whether the payout reached
+    // disk; a failed credit must not be reported as a win or a sale.
+    virtual CreditResult Credit(int amount, const char* reason) = 0;
+    // Reverses a debit. Balance grows, TotalSpent shrinks, TotalEarned is
+    // untouched. The result says whether the reversal reached disk.
+    virtual RefundResult Refund(int amount, const char* reason) = 0;
 };
 
 // ---- IWorldService ---------------------------------------------------------
@@ -157,11 +192,26 @@ struct IBlipService {
 };
 
 // ---- IPersistence ----------------------------------------------------------
+// A boolean read cannot tell "no file" from "I could not read it" from "it did
+// not fit", and the garage has to treat those three differently.
+enum class ReadStatus : int { Ok = 0, Absent = 1, Unreadable = 2, TooLarge = 3 };
+
 struct IPersistence {
     virtual ~IPersistence() = default;
     // Relative to the addon's own data folder, mods\Kerosene\addons\<id>.
     virtual bool Write(const char* name, const void* data, std::size_t bytes) = 0;
-    virtual bool Read(const char* name, void* out, std::size_t bytes, std::size_t* read) = 0;
+    // Reads the primary, falling back to <name>.bak when the primary is
+    // missing, unreadable, zero-byte or larger than `bytes`. `from_backup`
+    // reports which file answered, so a recovered load can be named as one.
+    virtual ReadStatus Read(const char* name, void* out, std::size_t bytes, std::size_t* read,
+                            bool* from_backup) = 0;
+    // Reads <name>.bak alone. A caller that cannot parse the primary uses this
+    // to tell a corrupt file from a recoverable one.
+    virtual ReadStatus ReadBackup(const char* name, void* out, std::size_t bytes,
+                                  std::size_t* read) = 0;
+    // Deletes the primary and leaves <name>.bak alone. After a recovery the bad
+    // primary must go, or the next write copies it over the good backup.
+    virtual bool Remove(const char* name) = 0;
 };
 
 // ---- INotificationService --------------------------------------------------
@@ -206,6 +256,14 @@ struct Services {
     IPersistence* persistence = nullptr;
     INotify* notify = nullptr;
     IModelCatalog* catalog = nullptr;
+    // Property data, not a port (like catalog). Production always installs it,
+    // valid or not: a null pointer here would be indistinguishable from "no
+    // data", and the old code answered that by inventing three properties.
+    const data::LeonidaData* leonida = nullptr;
+    // Priced listings. Separate from IModelCatalog on purpose: the catalogue
+    // decides what is for sale, the model table decides whether the game has a
+    // key for it. A name needs both before it can be bought or delivered.
+    const data::VehicleCatalogue* catalogue = nullptr;
     Capabilities capabilities{};
 
     bool AnyWired() const { return capabilities.Wired() > 0; }

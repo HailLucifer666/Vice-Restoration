@@ -24,6 +24,13 @@ struct ItemRecord {
     ItemKind kind = ItemKind::Action;
     std::string label;
     std::string description;
+    // The pointers Kerosene was actually handed. The copies above keep the text
+    // readable; these keep the ownership question answerable. A page that keeps
+    // its labels in a file-static buffer shows different text here as soon as a
+    // second instance is built.
+    const char* raw_label = nullptr;
+    const char* const* raw_options = nullptr;
+    uint32_t raw_option_count = 0;
     void* user = nullptr;
 
     KeroActionFn action = nullptr;
@@ -65,14 +72,20 @@ public:
     std::vector<std::string> notifications;
     std::vector<std::string> logs;
     std::vector<Subscription> subscriptions;
+    int ActiveSubscriptions() const;
     std::vector<std::pair<uint32_t, uint64_t>> added_data;  // kind, key
     std::pair<KeroTickFn, void*> tick{nullptr, nullptr};
     bool unregistered = false;
     std::uint32_t state_flags = 0;
 
-    // Jobs run inline, so a test sees the outcome of a posted action at once.
+    // Jobs run inline by default, so a test sees the outcome of a posted action
+    // at once. Set defer_jobs to model Kerosene's real worker fiber and call
+    // RunJobs() when the test wants the worker to run.
     int jobs = 0;
     bool fail_post_job = false;
+    bool defer_jobs = false;
+    std::vector<std::pair<KeroJobFn, void*>> queued_jobs;
+    void RunJobs();
 
     // ---- helpers used by tests -------------------------------------------
     const ItemRecord* Find(const std::string& label) const;

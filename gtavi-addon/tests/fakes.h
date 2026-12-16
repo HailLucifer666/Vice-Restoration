@@ -15,10 +15,32 @@
 #include <string>
 #include <vector>
 
+#include "data/leonida_data.h"
 #include "data/model_catalog.h"
+#include "data/vehicle_catalogue.h"
 #include "ports/services.h"
 
 namespace fake {
+
+// The property table the logic rigs use. Same ids and coordinates the old
+// hardcoded SeedCatalogue used, so existing behaviour tests keep their meaning
+// while production reads the CSV instead. Numeric z = a measured height.
+inline constexpr const char* kFixtureLocations =
+    "# fixture property table (tests)\n"
+    "id,source_id,name,x,y,z_source,radius_m,slots,price\n"
+    "garage.port_gellhorn,L2423,Port Gellhorn Garage,100,-200,30,40,6,30000\n"
+    "safehouse.leonida_keys,L2731,Leonida Keys Safehouse,-800,1200,10,40,4,150000\n"
+    "garage.grassrivers,L1495,Grassrivers Garage,400,900,25,40,4,34900\n";
+
+// The priced catalogue the logic rigs use. Order and prices match the old
+// per-category seeding, so the same listing index buys the same model.
+inline constexpr const char* kFixtureCatalogue =
+    "# fixture catalogue (tests)\n"
+    "model,name,category,price\n"
+    "cheetah,Cheetah,Supercar,650000\n"
+    "sultan,Sultan,Sports,60000\n"
+    "bati,Bati,Motorcycle,25000\n"
+    "tailgater,Tailgater,Standard,40000\n";
 
 struct Player final : gta6::ports::IPlayerService {
     bool ready = true;
@@ -98,10 +120,15 @@ struct Vehicle final : gta6::ports::IVehicleService {
 
     // ---- garage / personal vehicle ---------------------------------------
     bool alive = true;
+    bool alive_model_matches = true;
     bool spawn_ok = true;
     int spawn_handle = 600;
     float px = 0.0f, py = 0.0f, pz = 0.0f;
     bool road_ok = true;
+    float road_heading = 0.0f;               // what the "road node" says
+    gta6::ports::RoadSpawn last_spawn{};     // what the spawn call received
+    int road_calls = 0;
+    int position_calls = 0;
     bool in_vehicle = false;
     int current_vehicle = 0;
     std::string current_model = "sultan";
@@ -110,23 +137,32 @@ struct Vehicle final : gta6::ports::IVehicleService {
     int spawn_calls = 0;
     int delete_calls = 0;
     int mark_calls = 0;
+    int release_slot_calls = 0;
+    int reset_handles_calls = 0;
 
     bool supports_spawn = true;
     bool supports_model_identity = true;
     bool SupportsSpawn() override { return supports_spawn; }
     bool SupportsModelIdentity() override { return supports_model_identity; }
-    bool IsVehicleAliveWithModel(int, const char*) override { return alive; }
+    bool IsVehicleAliveWithModel(int, const char*) override { return alive && alive_model_matches; }
     bool GetVehiclePosition(int, float* x, float* y, float* z) override {
+        ++position_calls;
         *x = px; *y = py; *z = pz;
         return true;
     }
-    bool TryGetRoadSpawnNearPlayer(float, float, float* x, float* y, float* z) override {
-        if (!road_ok) return false;
-        *x = px; *y = py; *z = pz;
+    bool TryGetRoadSpawnNearPlayer(float, float, gta6::ports::RoadSpawn* out) override {
+        ++road_calls;
+        if (!road_ok || out == nullptr) return false;
+        out->x = px;
+        out->y = py;
+        out->z = pz;
+        out->heading = road_heading;
         return true;
     }
-    bool SpawnPersonalVehicle(const char*, float, float, float, int* out_handle) override {
+    bool SpawnPersonalVehicle(const char*, const gta6::ports::RoadSpawn& spawn,
+                              int* out_handle) override {
         ++spawn_calls;
+        last_spawn = spawn;
         if (!spawn_ok) return false;
         *out_handle = spawn_handle;
         return true;
@@ -141,29 +177,64 @@ struct Vehicle final : gta6::ports::IVehicleService {
     }
     void DeleteEntity(int) override { ++delete_calls; }
     void MarkNoLongerNeeded(int) override { ++mark_calls; }
+    void ReleaseHandleSlot(int) override { ++release_slot_calls; }
+    void ResetHandles() override { ++reset_handles_calls; }
 };
 
-// In-memory persistence. `fail_write` exercises the refund and rollback paths.
+// In-memory persistence. `fail_write` refuses every write; `fail_write_name`
+// refuses one file, which is how a ledger write is failed while the wallet
+// write in the same transaction still succeeds.
 struct Persistence final : gta6::ports::IPersistence {
     std::map<std::string, std::string> files;
     bool fail_write = false;
+    std::string fail_write_name;
+    bool fail_remove = false;
     int writes = 0;
 
     bool Write(const char* name, const void* data, std::size_t bytes) override {
         ++writes;
         if (fail_write || name == nullptr) return false;
+        if (!fail_write_name.empty() && fail_write_name == name) return false;
+        // Mirrors FilePersistence: the previous primary becomes <name>.bak.
+        const auto previous = files.find(name);
+        if (previous != files.end()) files[std::string(name) + ".bak"] = previous->second;
         files[name] = std::string(static_cast<const char*>(data), bytes);
         return true;
     }
-    bool Read(const char* name, void* out, std::size_t bytes, std::size_t* read) override {
+    gta6::ports::ReadStatus Read(const char* name, void* out, std::size_t bytes, std::size_t* read,
+                                 bool* from_backup) override {
         if (read != nullptr) *read = 0;
-        if (name == nullptr || out == nullptr) return false;
+        if (from_backup != nullptr) *from_backup = false;
+        if (name == nullptr || out == nullptr) return gta6::ports::ReadStatus::Unreadable;
+
         const auto it = files.find(name);
-        if (it == files.end()) return false;
-        const std::size_t n = it->second.size() < bytes ? it->second.size() : bytes;
-        std::memcpy(out, it->second.data(), n);
-        if (read != nullptr) *read = n;
-        return true;
+        if (it == files.end() || it->second.empty()) {
+            const gta6::ports::ReadStatus backup = ReadBackup(name, out, bytes, read);
+            if (backup == gta6::ports::ReadStatus::Ok &&
+                (read == nullptr || *read > 0)) {
+                if (from_backup != nullptr) *from_backup = true;
+            }
+            return backup;
+        }
+        if (it->second.size() > bytes) return gta6::ports::ReadStatus::TooLarge;
+        std::memcpy(out, it->second.data(), it->second.size());
+        if (read != nullptr) *read = it->second.size();
+        return gta6::ports::ReadStatus::Ok;
+    }
+    gta6::ports::ReadStatus ReadBackup(const char* name, void* out, std::size_t bytes,
+                                       std::size_t* read) override {
+        if (read != nullptr) *read = 0;
+        if (name == nullptr || out == nullptr) return gta6::ports::ReadStatus::Unreadable;
+        const auto it = files.find(std::string(name) + ".bak");
+        if (it == files.end()) return gta6::ports::ReadStatus::Absent;
+        if (it->second.size() > bytes) return gta6::ports::ReadStatus::TooLarge;
+        std::memcpy(out, it->second.data(), it->second.size());
+        if (read != nullptr) *read = it->second.size();
+        return gta6::ports::ReadStatus::Ok;
+    }
+    bool Remove(const char* name) override {
+        if (fail_remove || name == nullptr) return false;
+        return files.erase(name) > 0;
     }
 };
 
@@ -225,8 +296,19 @@ struct Weapon final : gta6::ports::IWeaponService {
     }
 };
 
-struct Notify final : gta6::ports::INotify {
-    std::vector<std::string> shown;
+struct WorldService final : gta6::ports::IWorldService {
+    bool interior = false;
+    int sets = 0;
+    double last_hours = -1.0;
+
+    bool IsInterior() override { return interior; }
+    void SetClockHours(double hours) override {
+        ++sets;
+        last_hours = hours;
+    }
+};
+
+struct Notify final : gta6::ports::INotify {    std::vector<std::string> shown;
     std::vector<std::string> logged;
 
     void Show(const char* utf8) override {
@@ -255,6 +337,8 @@ struct World {
     // catalogue, which keeps the existing tests reading the same model ids
     // while the delivery path is live. Tests for "no data" empty it.
     gta6::data::ModelCatalog catalog;
+    gta6::data::LeonidaData leonida;
+    gta6::data::VehicleCatalogue catalogue;
     gta6::ports::Services services;
 
     World() {
@@ -264,6 +348,8 @@ struct World {
             "Sports|sultan\n"
             "Motorcycles & Bicycles|bati\n"
             "Coupes & Sedans|tailgater\n");
+        leonida.LoadText(kFixtureLocations);
+        catalogue.LoadText(kFixtureCatalogue);
 
         services.player = &player;
         services.vehicle = &vehicle;
@@ -274,6 +360,8 @@ struct World {
         services.persistence = &persistence;
         services.notify = &notify;
         services.catalog = &catalog;
+        services.leonida = &leonida;
+        services.catalogue = &catalogue;
         services.capabilities.player = true;
         services.capabilities.vehicle = true;
         services.capabilities.weapon = true;

@@ -77,3 +77,219 @@ Not verified: whether `spawnVehicle` succeeds in game. Kerosene documents the SD
 path failing on some 1.0.2.1 builds (TLS script-program lookup) and ships a
 replacement; every refusal logs its cause. The first live delivery is the Phase C
 checkpoint.
+
+---
+
+## Leonida first-launch candidate — 2026-12-15
+
+Baseline 2026-12-14: 106/106 tests (1655 checks), `main @ 4c37190`, branch
+`leonida/0-harness`. Candidate: branch `leonida/7-review-fixes` @ `8b9589f`,
+**164/164 tests (2127 checks)**, 54/54 scripted probes, `cmake\deploy.bat --self-test` PASS.
+
+Artefacts (staged, never installed into the game folder):
+
+| File | SHA-256 |
+| --- | --- |
+| `GTAVI-Restoration.asi` | `057d46d2ae4412f4b190fc3fc69ea544729da4f832eb35482c669941c9032e09` |
+| `locations.csv` | `788bdde254d94f8a8d92898b65f523f66ec0fdf332b01336037d8dd84dd0de67` |
+| `catalogue.csv` | `77caaf11a3abb49e3ca9998a03c7b463b272617ee38e622f11480cbe65e30de6` |
+
+`dumpbin -exports`: exactly `kerosene_addon_info`, `kerosene_addon_init`,
+`kerosene_addon_shutdown`. `-dependents`: `ViceHook.dll`, `KERNEL32.dll` only.
+
+### Expected trace, computed from the CSVs
+
+Wallet starts empty → *Add $100,000* once. Banner Parking Garage costs 30,000
+→ 70,000. Futo costs 9,000 → **61,000**. Garage has 6 slots; Banner radius 40 m.
+After a full restart the same 61,000, one owned property and one stored Futo
+must return, and a second call must deliver that car once with no charge.
+
+### Acceptance steps (full text in docs/DEPLOY.md)
+
+1. Fresh wallet; log shows `garage ledger fresh`, `3 locations`, `12 models`.
+2. Buy Banner then Futo; balance 61,000.
+3. Call on a street: one car, facing the road node, not the player.
+4. Store >40 m → refused; seated → refused; exit and store → stored.
+5. Morning 07:00 and Sunset 19:00 both log `clock set to HH:MM`.
+6. Quit fully, relaunch: `garage ledger loaded (ok); owned 1, stored 1`,
+   balance 61,000.
+
+### Observed lines (operator fills these; empty means unverified)
+
+```
+observed:1
+observed:2
+observed:3
+observed:4
+observed:5
+observed:6
+```
+
+### Triage table, written before the run
+
+| Symptom | First suspect | Check |
+| --- | --- | --- |
+| No page at all | addon never initialised | startup line absent → wiring, before any feature |
+| Page, no money | wallet load | `wallet loaded` in the log; `wallet.dat` present? |
+| Money returns, garage empty | ledger restore | `garage ledger` line; `.bak` present? |
+| Garage owned, car gone | records / slot bounds | `RECORD_COUNT` vs rows in `garage.dat` |
+| Call refused | road node or handle table | which refusal string; `handle table is full` means slots |
+| Car spawned facing the player | heading plumbing | the adapter still reads the player heading |
+
+### Review
+
+Independent review (build-pr, three rounds) returned **PASS** on 2026-12-15 for
+candidate `8b9589f`, ASI `057d46d2...032e09`. Round 1 blocked on four defects
+(intent could mint money, wallet poison primary, destination-derived manifest,
+install docs); round 2 blocked on a stale artefact lineage caused by the probe
+harness's mtime restoration. Both mechanisms are fixed and re-verified from the
+build timestamps, not just from the commit messages. Accepted debt unchanged:
+`garage.cpp` size.
+
+### Status
+
+**Live run: NOT RUN.** Everything above is headless proof plus a staged tree.
+The in-game run and the release gate follow; nothing was merged, pushed, tagged
+or copied into `F:\GTA VI\...`.
+
+### Known limit, stated
+
+A crash after the wallet write but before the purchase intent is rewritten as
+DEBITED loses that charge. Recovering it is out of scope; the first acceptance
+run uses disposable data. The opposite failure (refunding a debit that never
+happened) is closed by the two-phase record.
+
+### Accepted debt, named
+
+`src/features/garage.cpp` is about 1,300 lines, over the 800-line house rule.
+Splitting persistence (Serialize/Parse/LoadState/intent) from operations is the
+right move and is deliberately not smuggled into the review-fix commit. Until
+then, the file's sections are labelled and the tests cover both halves.
+
+---
+
+## Release gate — 2026-12-15
+
+Six auditors (code, security, gap, CI/CD, E2E wiring, performance) ran
+read-only against `leonida/7-review-fixes @ 973497b` (code `8b9589f`, ASI
+`057d46d2…032e09`). Verdict: **BLOCK**, on two BLOCKERs and three HIGHs. All
+five are fixed on `leonida/8-gate-fixes` in `2c20582`, `02d46af`, `4d88979`
+and the records commit that follows them.
+
+What they found, and what was done:
+
+| Severity | Finding | Disposition |
+| --- | --- | --- |
+| BLOCKER | `DEPLOY.md` passed the Larp root to `--install`; the script writes the ASI relative to that argument, so it landed one level above `Larp\mods` where ViceHook never loads it — and still printed PASS. The manual `copy` lines in the same doc were correct, which hid it. | Doc command now `…\Larp\mods`; the script refuses a folder with no `Kerosene.asi` or `ViceHook.dll`; self-test proves the refusal. |
+| BLOCKER | `VEH=` field splitter checked its bound only at the delimiter, so a 63+ character field wrote past `parts[5]` before refusing. Two auditors found it independently; reproduced from source. | Per-character bound in `SplitVehicleFields`; regression test surrounds the buffer with canaries and fails on the old code. |
+| HIGH | Heading conversion inverted: a 3.14 rad node was multiplied by π/180 and became 0.05, so every delivered car faced ~north (acceptance step 3). | `NormalizeHeadingToRadians` converts only degree-shaped values; both branches pinned, source guard pins the call. |
+| HIGH | Every distinct car the player entered took one of eight handle slots and never returned it; ordinary car theft killed delivery for the session. | `HandleTable::Find/Allocate`; the adapter releases only slots it owns. Test pins that Find never allocates. |
+| HIGH | Post-spawn identity hashed the model name, while spawn used the catalogue key. 25 rows in the live `vehicles.txt` carry explicit keys; a catalogue model among them would be delivered once then deleted as "a different vehicle". None of the twelve shipped models is among them. | `ResolveExpectedKey` prefers the table; test pins hash-vs-explicit. |
+| HIGH | No test read `src/addon.cpp`, although `CMakeLists.txt` claimed one did: deleting the `Build`→`Init` calls could ship with a green suite. | Source guard test asserts the exported shell installs services, Build, SetModelCatalog, Init and Shutdown. |
+
+Notes accepted, with owners:
+
+- Four synchronous fsyncs per purchase. The 176–232 ms measurement was taken on
+  the E: HDD, not the F: NVMe the game and saves live on; unmeasured on F:. Owner:
+  operator, observe one purchase in the live run; coalescing intent+wallet into
+  one ledger write is the follow-up.
+- `CI` (`.github/workflows/build.yml`) builds only the C# solution; the addon
+  gate is local by contract. Adding an addon job is follow-up, not a release
+  blocker.
+- Persistence: a failed `.bak` copy is ignored, a failed write retries every
+  250 ms without a log line, and two BOM checks read before checking length.
+  All are in the shipped binary's error path, none is reachable in the
+  acceptance flow.
+- `model_catalog.cpp` puts a 512 KiB zeroed buffer on the init fiber's stack.
+  It has run in game on the Phase C build without a stack fault; moving it to
+  the heap is the follow-up.
+- `docs/GTAVI_PORT_CONTRACT.md` §5 claimed 170 C# tests; the suite at this
+  commit registers 136 (`Program.cs:43`, 124 pairs + 12 direct). Corrected in
+  place. The README badge's 136/136 is accurate.
+
+New artefact after fixes:
+
+| File | SHA-256 |
+| --- | --- |
+| `GTAVI-Restoration.asi` | `82e49470c30162f7a628c5a89dfd0d4de74952e0cc8a2f0910d5dc573dc8600e` |
+| `locations.csv` | `788bdde254d94f8a8d92898b65f523f66ec0fdf332b01336037d8dd84dd0de67` |
+| `catalogue.csv` | `77caaf11a3abb49e3ca9998a03c7b463b272617ee38e622f11480cbe65e30de6` |
+
+346,624 bytes; exports `kerosene_addon_info/init/shutdown`; dependencies
+`ViceHook.dll` + `KERNEL32.dll`. The ASI hash is not reproducible across links
+(the PE carries a timestamp), so this is the hash of the staged artefact, not a
+reproducible identity.
+
+Evidence after fixes: `cmake\test.bat` **170/170 (2226 checks)**; six new
+regression tests, each watched red under a one-line mutation of the code it
+guards, then green again; `cmake\deploy.bat --self-test` PASS including the new
+wrong-root and half-root refusals; staged tree hash-matches the table above.
+A full mutation run on the fixed tree caught **54/54**; the five probes added
+for these fixes (field store, heading direction, expected key, shell order,
+spawned-car allocator) were each re-run alone and caught, so the guard set is
+**59 probes, none missed**.
+
+**Live run: STILL NOT RUN.** Install with the command in `docs/DEPLOY.md`
+(`--install "…\Larp\mods" --yes`, game closed), then the six steps. The
+`observed:` lines above stay empty until it runs.
+
+---
+
+## Red-team hardening pass — 2026-12-15
+
+Branch `leonida/9-redteam-fixes` from `leonida/8-gate-fixes` @ `937caf4`.
+All 13 audit findings were addressed in one commit per slice:
+
+| Slice | Commit | Scope |
+| --- | --- | --- |
+| 1 | `94fd91e` | Blackjack card bound, dealer natural rule, delivery worker→UI split with generation/token guard, mutexed handle table |
+| 2 | `7445c7b` | Wallet SPENT/EARNED ceilings, result-returning Credit, blackjack/stock rollback on credit failure, terminal REFUNDED intent + blocked claim refund |
+| 3 | `9fdbd2e` | Catalog reload clear, teardown unsubscribes events and resets handles, stale-handle release seam, delete-after-store, save-current validation/dedupe, wired SET_MAX_WANTED_LEVEL |
+| 4 | `2b381b1` | Pinned 1.0.2.1 build gate, nativeExists/null-result guard, heap init buffers, strict catalog/file/token bounds, deploy backup/rollback/quote hardening |
+| 5 | this commit | Probe repairs (stale targets, safe VEH canary, duplicate-guard removal), truthful records, release build and hashes |
+
+Evidence on the final tree:
+
+- `cmake\test.bat`: **198/198 tests passed (2477 checks)**.
+- `sh cmake/mutation-probe.sh`: **probes caught: 89, missed: 0**, final suite green.
+- `cmake\deploy.bat --self-test`: **PASS** (backup failure, apostrophe path, rollback verification and all prior cases).
+- Release ASI: `build\dist\GTAVI-Restoration.asi`, 358,400 bytes, SHA-256
+  `3c18c708ddc39a3b4a6a1440b58c409c8b347eeba2f6a8e349c60d67d1027455`;
+  staged copy identical; `dumpbin -exports` = exactly
+  `kerosene_addon_info/init/shutdown`; `-dependents` = `ViceHook.dll` +
+  `KERNEL32.dll`.
+- CSVs unchanged: `locations.csv` `788bdde2…84dd0de67`, `catalogue.csv`
+  `77caaf11…e65e30de6`.
+
+**Live two-launch acceptance: NOT RUN.** Nothing has been installed into
+`F:\GTA VI\larp-v1.3.0-windows-FULL\Larp\mods` or `F:\GTA VI\VODKA-073\mods`
+from this branch. The `observed:1`–`observed:6` lines above stay empty until
+the operator installs and runs the game. No merge, tag, or push has been done;
+each needs the operator's explicit click.
+
+### Live theme finding — 2026-12-16
+
+The first Vodka play session loaded the new addon cleanly, but the F4 menu
+showed Kerosene's own banner and palette. Root cause in Kerosene 0.10.2
+(`src/settings.cpp:60`): after resolving `theme_file`, it forces the built-in
+Christmas accent whenever `holiday_2026` is absent, and a hand-installed
+`settings.ini` had no such key. Kerosene only writes `holiday_2026=1` when its
+own settings are saved. Fixed in `branding\install-branding.ps1`, both installed
+`settings.ini` files now carry `holiday_2026=1`, and
+`Branding_ThemeReferencesExist` pins the installer line. `cmake\test.bat`:
+198/198 (2477 checks). The next launch should log `theme: Vice Neon
+(vice_neon.ini) applied` when the menu opens.
+
+### Release check and 3 h 36 min play session — 2026-12-16
+
+Gate re-run on `658191e`: 198/198 (2477 checks), 89/89 probes caught, deploy
+self-test PASS, `cmake\deploy.bat` stage manifest `bcfde5df…6a23ce` equals
+dist, exports/dependents unchanged. Live under Vodka 0.7.5 (`VODKA-073\mods`
+ASI `3c18c708…`, same source): 02:10:59 → 05:46:58, init clean at 02:14:02,
+`theme: Vice Neon (vice_neon.ini) applied` at 02:15:03 with no `banner.png
+loaded` fallback, 0 error lines across the session. No addon page action was
+logged (addon data folder still only `catalogue.csv` + `locations.csv`), so
+`observed:1`–`observed:6` above remain empty. `main` merged `leonida/9-redteam-fixes`
+(merge commit, not squash), tagged `good-2026-12-16`, pushed to `origin` on
+the operator's go-ahead.
+

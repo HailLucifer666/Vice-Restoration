@@ -37,6 +37,7 @@ KeroItem PushItem(void* ctx, KeroMenu menu, ItemKind kind, const char* label, co
     rec.menu = menu;
     rec.kind = kind;
     rec.label = label != nullptr ? label : "";
+    rec.raw_label = label;
     rec.description = desc != nullptr ? desc : "";
     rec.user = user;
     fake->items.push_back(rec);
@@ -62,8 +63,12 @@ int32_t PostJob(void* ctx, const char* /*label*/, KeroJobFn fn, void* user) {
     if (fake == nullptr) return KEROSENE_BAD_ARG;
     ++fake->jobs;
     if (fake->fail_post_job) return KEROSENE_ERROR;
-    // Inline: Kerosene's real worker is asynchronous, and a test that had to
-    // pump a queue would be testing the fake's scheduling, not the addon.
+    if (fake->defer_jobs) {
+        if (fn != nullptr) fake->queued_jobs.emplace_back(fn, user);
+        return KEROSENE_OK;
+    }
+    // Inline by default so existing menu tests see the job outcome at once. A
+    // concurrency test flips defer_jobs and drives the queue explicitly.
     if (fn != nullptr) fn(user);
     return KEROSENE_OK;
 }
@@ -129,13 +134,15 @@ KeroItem AddFloat(void* ctx, KeroMenu menu, const char* label, const char* desc,
 }
 
 KeroItem AddList(void* ctx, KeroMenu menu, const char* label, const char* desc,
-                 const char* const* /*options*/, uint32_t /*count*/, int32_t initial,
-                 KeroIntFn fn, void* user) {
+                 const char* const* options, uint32_t count, int32_t initial, KeroIntFn fn,
+                 void* user) {
     const KeroItem handle = PushItem(ctx, menu, ItemKind::List, label, desc, user);
     if (handle != 0) {
         ItemRecord* rec = FindItem(ctx, handle);
         rec->int_fn = fn;
         rec->value = initial;
+        rec->raw_options = options;
+        rec->raw_option_count = count;
     }
     return handle;
 }
@@ -383,6 +390,12 @@ std::vector<std::string> FakeKerosene::ItemLabelsInOrder() const {
     return out;
 }
 
+int FakeKerosene::ActiveSubscriptions() const {
+    int active = 0;
+    for (const Subscription& sub : subscriptions) active += sub.fn != nullptr ? 1 : 0;
+    return active;
+}
+
 void FakeKerosene::Press(const std::string& label) {
     if (ItemRecord* item = FindMutable(label); item != nullptr && item->action != nullptr) {
         item->action(item->user);
@@ -402,6 +415,16 @@ std::string FakeKerosene::TextOf(const std::string& label) const {
     char buffer[KEROSENE_MAX_DESCRIPTION] = {};
     item->text(item->user, buffer, sizeof buffer);
     return std::string(buffer);
+}
+
+void FakeKerosene::RunJobs() {
+    // Move the current queue out first so a job that posts another job stays
+    // queued for the next pump instead of running recursively.
+    std::vector<std::pair<KeroJobFn, void*>> jobs_now;
+    jobs_now.swap(queued_jobs);
+    for (const auto& job : jobs_now) {
+        if (job.first != nullptr) job.first(job.second);
+    }
 }
 
 void FakeKerosene::RunTick(double dt) {

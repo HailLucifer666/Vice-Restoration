@@ -9,3 +9,5 @@ desktop.ini
 
 # Mutation-probe leftovers, if a probe is interrupted mid-run
 *.probe-backup
+*.probe-time
+*.obj

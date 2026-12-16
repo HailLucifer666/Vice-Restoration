@@ -1,0 +1,16 @@
+# Upstream pin for data/leonida/catalogue.csv
+# Every model below must appear as a line in Kerosene's vehicles.txt
+# (category|model). Set GTAVI_KEROSENE_VEHICLES to the installed file to run the
+# live comparison; the pin is the CI-safe half.
+futo
+sultan
+penumbra
+blista2
+comet7
+cometretro
+banshee
+elegy
+dominator
+dominatorclassic
+sanchez
+double

@@ -27,6 +27,8 @@ class Wallet final : public ports::IEconomyService {
 public:
     static constexpr const char* kFileName = "wallet.dat";
     static constexpr int kMaxTopUp = 10000000;  // a sanity ceiling, not a game limit
+    // The same ceiling the parser and every writer use.
+    static constexpr int kMaxBalance = ports::IEconomyService::kMaxBalance;
 
     Wallet() = default;
 
@@ -41,8 +43,10 @@ public:
 
     // ---- ports::IEconomyService -------------------------------------------
     int Cash() override { return balance_; }
+    bool IsCorrupt() const override { return corrupt_; }
     bool TrySpend(int amount, const char* reason) override;
-    void Credit(int amount, const char* reason) override;
+    ports::CreditResult Credit(int amount, const char* reason) override;
+    ports::RefundResult Refund(int amount, const char* reason) override;
 
     // ---- wallet management -------------------------------------------------
     // Adds money and persists. Returns false only when the write failed, in
@@ -57,6 +61,8 @@ public:
     bool Load();
 
 private:
+    bool ParseBytes(char* text, std::size_t bytes);
+
     ports::IPersistence* store_ = nullptr;
     int balance_ = 0;
     int total_spent_ = 0;

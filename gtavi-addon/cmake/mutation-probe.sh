@@ -20,9 +20,15 @@ cd "$(dirname "$0")/.." || exit 1
 
 PASS=0
 FAIL=0
+# Re-run one probe without the other 60: PROBE_FILTER="line cap" sh cmake/mutation-probe.sh
+FILTER="${PROBE_FILTER:-}"
 
 probe() {
     name="$1"; file="$2"; from="$3"; to="$4"; expect="$5"
+
+    if [ -n "$FILTER" ] && ! printf '%s' "$name" | grep -qi -- "$FILTER"; then
+        return
+    fi
 
     cp "$file" "$file.probe-backup" || { echo "SKIP $name (cannot back up $file)"; return; }
 
@@ -47,7 +53,9 @@ PY
         PASS=$((PASS + 1))
     else
         echo "MISSED  $name  ->  $expect stayed green"
-        printf '%s\n' "$output" | grep -E "^FAIL |tests passed" | head -4
+        # A MISS is either a guard that stopped mattering or a build that never
+        # compiled the mutation; print the tail so the next run can tell which.
+        printf '%s\n' "$output" | tail -20
         FAIL=$((FAIL + 1))
     fi
 
@@ -56,6 +64,10 @@ PY
     # object as fresh and skips the rebuild, so the mutation outlives the probe.
     # touch() forces the next build to recompile.
     mv "$file.probe-backup" "$file" && touch "$file"
+    # Ninja compares timestamps at coarse resolution: a mutate-build-restore
+    # cycle inside one second can leave the mutated object looking fresh. Delete
+    # it so the next build is guaranteed to compile the restored source.
+    rm -f "build/CMakeFiles/restoration_core.dir/$file.obj"
 }
 
 echo "== phase 0 probes =="
@@ -148,7 +160,7 @@ probe "garage buy stops checking for Online"       src/features/garage.cpp      
 
 probe "garage keeps the record when the ledger write fails"       src/features/garage.cpp       "        --record_count_;  // roll back the just-added record"       "        ;"       "Garage_BuyPersistFailureRefundsAndRollsBack"
 
-probe "storing deletes the entity instead of releasing it"       src/features/garage.cpp       "    v->MarkNoLongerNeeded(previous_handle);"       "    v->DeleteEntity(previous_handle);"       "Garage_144_StoreRequiresProximityThenReleasesTheEntity"
+probe "storing leaves the car in the world instead of deleting it"       src/features/garage.cpp       "    v->DeleteEntity(previous_handle);"       "    v->MarkNoLongerNeeded(previous_handle);"       "Garage_144_StoreRequiresProximityThenReleasesTheEntity"
 
 probe "duplicate garage slot is accepted on load"       src/features/garage.cpp       "            for (int q = 0; q < record_n; ++q) {"       "            for (int q = record_n; q < record_n; ++q) {"       "Garage_DuplicateSlotOnDiskIsRejected"
 
@@ -160,7 +172,11 @@ probe "insurance fee loses its 500 floor"       src/features/garage.cpp       " 
 
 probe "blackjack pays a natural at even money"       src/features/blackjack.cpp       "        const int winnings = stake_ + (stake_ * 3) / 2;"       "        const int winnings = stake_ + stake_;"       "Blackjack_BlackjackPaysThreeToTwo"
 
-probe "blackjack does not return a pushed stake"       src/features/blackjack.cpp       '    if (economy != nullptr) economy->Credit(stake_, "BlackjackPush");'       '    ;'       "Blackjack_PushReturnsTheStake"
+probe "blackjack does not return a pushed stake" \
+      src/features/blackjack.cpp \
+      '        if (!credit_or_hold(stake_, "BlackjackPush")) {' \
+      '        if (false) {' \
+      "Blackjack_PushReturnsTheStake"
 
 probe "stocks allow selling shares you do not hold"       src/features/stocks.cpp       "    if (tickers_[i].holdings < quantity) {"       "    if (false) {"       "Stocks_CannotSellMoreThanHeld"
 
@@ -205,11 +221,11 @@ probe "the vehicle badge becomes unconditional" \
       "    if (true) {" \
       "Init_LeavesSupportedRowsUnbadged"
 
-probe "reads stop retrying the backup" \
-      src/kerosene/persistence.cpp \
-      "    return ReadOneFile(backup, out, bytes, read);" \
-      "    return false;" \
-      "Persistence_ReadFallsBackToTheBackup"
+probe "the ledger stops retrying the parse-failure backup" \
+      src/features/garage.cpp \
+      "    if (!from_backup) {" \
+      "    if (false) {" \
+      "Garage_RecoversFromATruncatedPrimary"
 
 echo
 echo "== model catalogue probes =="
@@ -291,22 +307,360 @@ probe "a key is no longer mapped back to the model name" \
 
 probe "the bike flag keeps the engine's guess" \
       src/features/garage.cpp \
-      "            is_bike = std::strstr(entry->category, \"Motorcycle\") != nullptr;" \
-      "            is_bike = false;" \
+      "        is_bike = std::strstr(entry->category, \"Motorcycle\") != nullptr;" \
+      "        is_bike = false;" \
       "Garage_SaveTakesTheBikeFlagFromTheTableNotTheEngine"
 
-probe "the catalogue ignores the loaded table" \
+probe "the catalogue is never installed" \
       src/features/restoration.cpp \
-      "                if (entry != nullptr && std::strcmp(entry->category, pick.category) == 0) {" \
-      "                if (false) {" \
-      "Catalogue_UsesRealModelsWhenTheTableLoads"
+      "    const data::VehicleCatalogue* catalogue = services_.catalogue;" \
+      "    const data::VehicleCatalogue* catalogue = nullptr;" \
+      "Catalogue_ListingsComeFromThePriceFileNotTheModelTable"
 
-probe "the call row runs on the menu fiber again" \
+# The call-row job probe lives with the red-team slice probes below.
+
+# ---------------------------------------------------------------------------
+# Leonida first-launch probes, written and run 2026-12-15. Each kills a guard
+# added by that stack; the named test must go red.
+# ---------------------------------------------------------------------------
+
+probe "startup never restores the ledger" \
+      src/addon_core.cpp \
+      "        data_ready ? restoration_->Restore() : features::LoadOutcome::Unavailable;" \
+      "        false ? restoration_->Restore() : features::LoadOutcome::Unavailable;" \
+      "Init_RestoresPaidGarageAndCar"
+
+probe "proximity always applies the vertical distance" \
+      src/features/garage.cpp \
+      "        const float vertical = garages_[i].height_known ? dz * dz : 0.0f;" \
+      "        const float vertical = dz * dz;" \
+      "Proximity_UsesHeightOnlyWhenTheDataMeasuredIt"
+
+probe "delivery skips the model-table gate" \
+      src/features/garage.cpp \
+      "    if (!ModelKnown(*services_.catalog, chosen->model_id)) {" \
+      "    if (false) {" \
+      "Delivery_UnknownModelInTheLedgerRefusesBeforeSpawn"
+
+probe "an unknown garage id fails the whole load" \
+      src/features/garage.cpp \
+      "            if (!found) quarantine(line, len);" \
+      "            if (!found) return false;" \
+      "Garage_UnknownGarageIdIsQuarantinedNotFatal"
+
+probe "the node heading is discarded" \
+      src/features/garage.cpp \
+      "    if (!v->SpawnPersonalVehicle(plan.model_id, plan.spawn, &handle) || handle <= 0) {" \
+      "    plan.spawn.heading = 0.0f; if (!v->SpawnPersonalVehicle(plan.model_id, plan.spawn, &handle) || handle <= 0) {" \
+      "RoadSpawn_CarriesTheNodeHeadingIntoTheSpawnCall"
+
+probe "the road probe has no maximum distance" \
+      src/game/road_probe.h \
+      "    if (distance > max_distance) return refuse(\"road node is too far from the player\");" \
+      "    // probe: no maximum" \
+      "RoadProbe_AcceptsOnlyTheTenToFortyMetreBand"
+
+probe "refund ignores its write result" \
+      src/features/wallet.cpp \
+      "        return ports::RefundResult::WalletWriteFailed;" \
+      "        return ports::RefundResult::Refunded;" \
+      "Intent_RefundWriteFailureBlocksBuyingAndKeepsTheIntent"
+
+probe "clock does not wrap negative hours" \
+      src/features/clock.cpp \
+      "    if (wrapped < 0.0) wrapped += 24.0;  // -0.5 h is 23:30, not yesterday" \
+      "    // probe: no wrap" \
+      "Clock_ToClockMinutesWrapsAndFloors"
+
+probe "a PENDING intent is refunded" \
+      src/features/garage.cpp \
+      "    if (std::strcmp(state, \"DEBITED\") != 0) {" \
+      "    if (false) {" \
+      "Intent_PendingWithoutADebitIsDroppedNotRefunded"
+
+probe "wallet recovery keeps the poison primary" \
+      src/features/wallet.cpp \
+      "            if (from_backup && !store_->Remove(kFileName)) {" \
+      "            if (from_backup && false) {" \
+      "Wallet_ZeroBytePrimaryRecoversAndDropsThePoisonFile"
+
+probe "the line cap parses a prefix" \
+      src/features/garage.cpp \
+      "    if (i < bytes) return false;" \
+      "    if (false) return false;" \
+      "Garage_ParserRefusesALineCapTruncation"
+
+# No probe for the seventh-field guard: removing it writes past parts[6], so
+# the mutation is memory corruption rather than a named test failure. The test
+# Garage_ParserRefusesASeventhVehicleField pins the reject; the guard sits
+# before the write because that test drove the overrun out.
+probe "a slot number can overflow" \
+      src/features/garage.cpp \
+      "        if (slot > 99) return false;  // bounded before it can overflow" \
+      "        // probe: no slot bound" \
+      "Garage_ParserRefusesASlotNumberThatCouldOverflow"
+
+# ---- the 2026-12-15 gate fixes ---------------------------------------------
+probe "the VEH field store is unbounded" \
+      src/features/garage.cpp \
+      "            // The store is bounded per character. Checking only at the
+            // delimiter let a 63+ character field write past its row.
+            if (field >= sizeof parts[0] - 1) return false;" \
+      "            // probe: store bound removed
+            if (false) return false;" \
+      "Garage_SplitVehicleFieldsStaysInsideItsRows"
+
+probe "the heading conversion is inverted again" \
+      src/game/road_probe.h \
+      "if (!std::isfinite(heading) || std::fabs(heading) <= 6.3f) return heading;" \
+      "if (!std::isfinite(heading) || std::fabs(heading) >= 6.3f) return heading;" \
+      "RoadSpawn_NormalizesDegreesButNotRadians"
+
+probe "the expected key ignores the table" \
+      src/data/model_catalog.cpp \
+      "        if (entry != nullptr && entry->key != 0) key = entry->key;" \
+      "        // probe: ignore the table" \
+      "Catalog_ExpectedKeyHonoursTheTablesExplicitKey"
+
+probe "the shell builds before it has services" \
+      src/addon.cpp \
+      "    gta6::ports::Services services = gta6::game::InstallViceHookServices();
+    const gta6::ports::Services built = g_wiring.Build(api, services);" \
+      "    const gta6::ports::Services built = g_wiring.Build(api, gta6::ports::Services{});
+    gta6::ports::Services services = gta6::game::InstallViceHookServices();
+    (void)services;" \
+      "Wiring_TheExportedShellCallsBuildThenInit"
+
+probe "the spawned car is tracked as a player target" \
+      src/game/vicehook_game.cpp \
+      "        const int handle = ToId(vehicle);" \
+      "        const int handle = Track(vehicle);" \
+      "Adapter_TargetLookupsDoNotLeakHandleSlots"
+
+# ---------------------------------------------------------------------------
+# Red-team slices — 2026-12-15. Each kills a guard from the audit.
+# ---------------------------------------------------------------------------
+
+probe "blackjack hand bound accepts the thirteenth card" \
+      src/features/blackjack.cpp \
+      "    if (count < 0 || count >= kMaxCards) return false;" \
+      "    if (count < 0 || count >= kMaxCards) return true;" \
+      "Blackjack_HandStorageRefusesTheThirteenthCard"
+
+probe "dealer natural loses to a player 3-card 21" \
+      src/features/blackjack.cpp \
+      "    if (dealer.IsBlackjack()) return Outcome::DealerWins;" \
+      "    if (false) return Outcome::DealerWins;" \
+      "Blackjack_DealerNaturalResolvesBeforeTotals"
+
+probe "delivery commit ignores its reservation token" \
+      src/features/garage.cpp \
+      "    if (plan.token == 0 || plan.token != pending_delivery_token_) {" \
+      "    if (plan.token == 0) {" \
+      "Delivery_LedgerReloadWhileJobPendingReleasesTheSpawnedCar"
+
+probe "delivery teardown leaves a queued worker uncancelled" \
+      src/kerosene/delivery.cpp \
+      "        pending_->canceled.store(true);" \
+      "        ;" \
+      "Delivery_ReinitDoesNotLetAnOldWorkerDeliverIntoTheNewSession"
+
+probe "the call row runs on the UI fiber again" \
       src/kerosene/pages.cpp \
-      "    if (c->api->PostJob(\"Delivering the personal vehicle\", &CallVehicleJob, user) != KEROSENE_OK) {" \
-      "    if (true) {" \
+      "    c->delivery->PostPersonalVehicle();" \
+      "    (void)c->restoration->garage().TryCallPersonalVehicle();" \
       "Row_CallVehicleDeliversThroughAJob"
+
+probe "wallet earned counter is uncapped again" \
+      src/features/wallet.cpp \
+      "    total_earned_ = SaturatingTotal(total_earned_, amount);" \
+      "    total_earned_ += amount;" \
+      "Wallet_LifetimeTotalsNeverOutgrowTheParserCeiling"
+
+probe "wallet spent counter is uncapped again" \
+      src/features/wallet.cpp \
+      "    total_spent_ = SaturatingTotal(total_spent_, amount);" \
+      "    total_spent_ += amount;" \
+      "Wallet_LifetimeTotalsNeverOutgrowTheParserCeiling"
+
+probe "blackjack ignores a failed payout credit" \
+      src/features/blackjack.cpp \
+      "        return economy->Credit(amount, reason) == ports::CreditResult::Credited;" \
+      "        (void)economy->Credit(amount, reason); return true;" \
+      "Blackjack_CreditFailureKeepsHandUnsettledAndCanRetry"
+
+probe "stock sale ignores a failed credit" \
+      src/features/stocks.cpp \
+      "    if (economy->Credit(proceeds, \"StockSell\") != ports::CreditResult::Credited) {" \
+      "    if (false) {" \
+      "Stocks_SellCreditFailureKeepsSharesAndSaysSo"
+
+probe "refund cleanup no longer writes the terminal state" \
+      src/features/garage.cpp \
+      "    const bool marked = WritePurchaseIntent(op, item, garage_id, slot, price, \"REFUNDED\");" \
+      "    const bool marked = false;" \
+      "Intent_RefundCleanupFailureMarksTerminalAndNeverMints"
+
+probe "claim refund failure leaves buying unblocked" \
+      src/features/garage.cpp \
+      "        purchases_blocked_ = true;
+        return Fail(OpStatus::PersistenceFailed,
+                    \"Save failed and the claim fee could not be refunded; buying is blocked.\");" \
+      "        return Fail(OpStatus::PersistenceFailed,
+                    \"Save failed and the claim fee could not be refunded; buying is blocked.\");" \
+      "Money_ClaimRefundFailureBlocksFurtherBuying"
+
+probe "the model catalog LoadFile keeps prior entries" \
+      src/data/model_catalog.cpp \
+      "    if (skipped != nullptr) *skipped = 0;
+    Clear();
+    if (path == nullptr) return 0;" \
+      "    if (skipped != nullptr) *skipped = 0;
+    // probe: no clear
+    if (path == nullptr) return 0;" \
+      "Catalog_MissingFileClearsPriorEntries"
+
+probe "the model catalog LoadText appends instead of replacing" \
+      src/data/model_catalog.cpp \
+      "    // A reload replaces the table; appending made every entry from vehicles.txt
+    // look like a duplicate on the second Wiring::Build and returned 0.
+    Clear();" \
+      "    // probe: no clear" \
+      "Catalog_LoadTextReplacesPriorEntries"
+
+probe "shutdown leaves event subscriptions active" \
+      src/addon_core.cpp \
+      "        if (sub_spawned_ > 0) api_.Unsubscribe(sub_spawned_);" \
+      "        ;" \
+      "Shutdown_UnsubscribesEventsAndResetsHandles"
+
+probe "teardown leaves global handle slots allocated" \
+      src/addon_core.cpp \
+      "        restoration_->services().vehicle->ResetHandles();" \
+      "        ;" \
+      "Shutdown_UnsubscribesEventsAndResetsHandles"
+
+probe "store reads position of a recycled handle" \
+      src/features/garage.cpp \
+      "    if (!v->IsVehicleAliveWithModel(active_out_handle_, record->model_id)) {" \
+      "    if (false) {" \
+      "Garage_StoreRefusesARecycledHandleWithoutTouchingTheEntity"
+
+probe "destruction touches the entity behind a stale handle" \
+      src/features/garage.cpp \
+      "        v->ReleaseHandleSlot(released);" \
+      "        v->MarkNoLongerNeeded(released);" \
+      "Garage_147_DestructionOpensAClaimAndPayingItRestoresTheCar"
+
+probe "save current accepts a model absent from the table" \
+      src/features/garage.cpp \
+      "    if (!ModelKnown(*catalog, model)) {" \
+      "    if (false) {" \
+      "Garage_SaveCurrentVehicleValidatesTheModelToken"
+
+probe "save current allows duplicate models" \
+      src/features/garage.cpp \
+      "        if (EqualsIgnoreCase(records_[i].model_id, model)) {" \
+      "        if (false) {" \
+      "Garage_SaveCurrentVehicleValidatesTheModelToken"
+
+probe "max wanted level stays unwired" \
+      src/game/vicehook_game.cpp \
+      "        PLAYER::SET_MAX_WANTED_LEVEL(max_level);" \
+      "        ;" \
+      "Wanted_AdapterWiresSetMaxWantedLevel"
+
+probe "HandleTable ReleaseAll leaves live slots" \
+      src/game/handle_table.h \
+      "    void ReleaseAll() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (Slot& slot : slots_) {
+            slot.id = 0;
+            slot.entity = Entity{};
+        }
+    }" \
+      "    void ReleaseAll() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (Slot& slot : slots_) {
+            slot.entity = Entity{};
+        }
+    }" \
+      "HandleTable_ReleaseAllClearsEverySlot"
+
+probe "catalog truncates a long line and accepts its prefix" \
+      src/data/model_catalog.cpp \
+      "        if (line_len >= sizeof raw) {" \
+      "        if (false) {" \
+      "Catalog_LongLineIsRejectedNotTruncated"
+
+probe "catalog accepts an oversized category field" \
+      src/data/model_catalog.cpp \
+      "        if (category_len >= sizeof(ports::ModelEntry::category)) {" \
+      "        if (false) {" \
+      "Catalog_CategoryLongerThanFieldIsRejected"
+
+probe "catalog reads only the file cap and ignores the rest" \
+      src/data/model_catalog.cpp \
+      "    const std::size_t n = std::fread(buffer.get(), 1, kMaxFileBytes + 1, f);" \
+      "    const std::size_t n = std::fread(buffer.get(), 1, kMaxFileBytes, f);" \
+      "Catalog_OversizedFileIsRejected"
+
+probe "garage accepts a token longer than its stored field" \
+      src/features/garage.cpp \
+      "    if (n == 0 || n > GarageLedger::kMaxModelToken) return false;" \
+      "    if (n == 0 || n > 64) return false;" \
+      "Garage_ModelTokenLongerThanStoredFieldIsRejected"
+
+probe "pinned build check accepts any build" \
+      src/game/vicehook_game.h \
+      "inline bool IsSupportedGameBuild(std::uint32_t build) { return build == kPinnedGameBuild; }" \
+      "inline bool IsSupportedGameBuild(std::uint32_t build) { return true; }" \
+      "Host_ReadHostInfoValidatesPinnedBuild"
+
+probe "host availability ignores the pinned build" \
+      src/game/vicehook_game.cpp \
+      "        g_host.hook_version != 0 && IsSupportedGameBuild(g_host.game_build);" \
+      "        g_host.hook_version != 0;" \
+      "Host_ReadHostInfoValidatesPinnedBuild"
+
+probe "native invoke skips nativeExists" \
+      third_party/vicehook/inc/nativecaller.h \
+      "    if (nativeExists(id) == 0) {" \
+      "    if (false) {" \
+      "NativeInvokeGuardsMissingNativeAndNullResult"
+
+probe "native invoke dereferences a null result" \
+      third_party/vicehook/inc/nativecaller.h \
+      "        if (ret == nullptr) return R{};" \
+      "        ;" \
+      "NativeInvokeGuardsMissingNativeAndNullResult"
+
+# The theme is a data file the host reads, so the branding contract test is the
+# only guard. These two prove it notices a pack that would install looking like
+# stock Kerosene.
+probe "the theme stops pointing at its banner" \
+      branding/vice_neon.ini \
+      "banner_image             = vice_neon\banner.png" \
+      "# probe: banner reference removed" \
+      "Branding_ThemeReferencesExist"
+
+probe "the logo points at a file that ships nowhere" \
+      branding/vice_neon.ini \
+      "logo_image               = vice_neon\logo.png" \
+      "logo_image               = vice_neon\missing.png" \
+      "Branding_ThemeReferencesExist"
+
+# A probe restores the file and touches it, but Ninja may still hold an object
+# built from the mutation if the timestamps are close. The only safe end is a
+# forced rebuild from the restored sources, then the suite. This line is what
+# would have caught a mutation that outlived its probe.
+for f in $(find src -name '*.cpp' -o -name '*.h'); do touch "$f"; done
+echo
+echo "== final suite from the restored tree =="
+cmd //c "cmake\test.bat"
+final=$?
 
 echo
 echo "probes caught: $PASS, missed: $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
+[ "$final" -eq 0 ] || { echo "FAIL final suite is not green"; exit 1; }

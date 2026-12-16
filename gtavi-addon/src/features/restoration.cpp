@@ -3,7 +3,19 @@
 #include <cstdio>
 #include <cstring>
 
+#include "data/leonida_data.h"
+#include "data/vehicle_catalogue.h"
+
 namespace gta6::features {
+namespace {
+Category CategoryFor(const char* name) {
+    if (std::strcmp(name, "Supercar") == 0) return Category::Supercar;
+    if (std::strcmp(name, "Sports") == 0) return Category::Sports;
+    if (std::strcmp(name, "Motorcycle") == 0) return Category::Motorcycle;
+    if (std::strcmp(name, "Classic") == 0) return Category::Classic;
+    return Category::Standard;
+}
+}  // namespace
 namespace {
 void CopyTruncated(char* out, std::size_t capacity, const char* text) {
     if (out == nullptr || capacity == 0) return;
@@ -30,69 +42,44 @@ Restoration::Restoration(ports::Services services)
 }
 
 void Restoration::SeedCatalogue() {
-    // Garages: coordinates are placeholders on the Leonida map. Replace when the
-    // real district geometry is authored; the ledger does not care about the
-    // numbers, only that a store succeeds inside a radius.
-    garage_.RegisterGarage("garage.port_gellhorn", "Port Gellhorn Garage", 100.0f, -200.0f, 30.0f,
-                           40.0f, 6, 30000);
-    garage_.RegisterGarage("safehouse.leonida_keys", "Leonida Keys Safehouse", -800.0f, 1200.0f,
-                           10.0f, 40.0f, 4, 150000);
-    garage_.RegisterGarage("garage.grassrivers", "Grassrivers Garage", 400.0f, 900.0f, 25.0f,
-                           40.0f, 4, 34900);
-
-    // Vehicle catalogue. With Kerosene's vehicles.txt loaded, one real model per
-    // game category the ledger has a kind for: the first entry of that category
-    // in the file, so the choice is reproducible rather than a hand-kept list.
-    // Prices are still placeholders — pricing the real catalogue is the data
-    // task (Phase D), and the menu description says so.
-    bool seeded_from_data = false;
-    const ports::IModelCatalog* catalog = services_.catalog;
-    if (catalog != nullptr && catalog->Ready()) {
-        struct Pick {
-            const char* category;
-            int price;
-            Category kind;
-        };
-        const Pick picks[] = {
-            {"Super", 650000, Category::Supercar},
-            {"Sports", 60000, Category::Sports},
-            {"Motorcycles & Bicycles", 25000, Category::Motorcycle},
-            {"Coupes & Sedans", 40000, Category::Standard},
-        };
-        for (const Pick& pick : picks) {
-            const ports::ModelEntry* chosen = nullptr;
-            for (int i = 0; i < catalog->Count(); ++i) {
-                const ports::ModelEntry* entry = catalog->At(i);
-                if (entry != nullptr && std::strcmp(entry->category, pick.category) == 0) {
-                    chosen = entry;
-                    break;
-                }
-            }
-            if (chosen == nullptr) continue;
-
-            // "emerus" -> "Emerus": the token is the real model name; only its
-            // first letter is capitalised for the row.
-            char display[64];
-            std::snprintf(display, sizeof display, "%s", chosen->name);
-            if (display[0] >= 'a' && display[0] <= 'z') {
-                display[0] = static_cast<char>(display[0] - 'a' + 'A');
-            }
-            if (garage_.RegisterVehicleModel(chosen->name, display, pick.price, pick.kind)) {
-                seeded_from_data = true;
+    // Properties come from the bundled CSV. Zero registered means the table is
+    // missing or invalid, and the garage then refuses every operation with this
+    // reason instead of falling back to the invented placeholders this code
+    // used to register.
+    const data::LeonidaData* locations = services_.leonida;
+    if (locations == nullptr) {
+        CopyTruncated(data_error_, sizeof data_error_, "property data not installed");
+    } else if (!locations->valid()) {
+        CopyTruncated(data_error_, sizeof data_error_, locations->Error());
+    } else {
+        for (int i = 0; i < locations->Count(); ++i) {
+            const data::LocationRow* row = locations->At(i);
+            if (row == nullptr) continue;
+            if (!garage_.RegisterGarage(row->id, row->name, row->x, row->y, row->z, row->radius,
+                                        row->slots, row->price, row->height_known)) {
+                CopyTruncated(data_error_, sizeof data_error_, "a property row was rejected");
             }
         }
     }
 
-    if (!seeded_from_data) {
-        // No model table (the test rig, or a Kerosene install without
-        // vehicles.txt). These keep buy/call/store/claim exercisable; the names
-        // are not GTA VI models and the delivery gate refuses them by design.
-        garage_.RegisterVehicleModel("sultan", "Sultan (placeholder)", 60000, Category::Sports);
-        garage_.RegisterVehicleModel("cheetah", "Cheetah (placeholder)", 650000,
-                                     Category::Supercar);
-        garage_.RegisterVehicleModel("bati", "Bati (placeholder)", 25000, Category::Motorcycle);
-        garage_.RegisterVehicleModel("tailgater", "Tailgater (placeholder)", 40000,
-                                     Category::Standard);
+    // Listings come from data/leonida/catalogue.csv. If it is missing or has no
+    // valid rows, nothing is for sale; owned cars stay in the ledger and can
+    // still be delivered while the model table resolves their keys.
+    const data::VehicleCatalogue* catalogue = services_.catalogue;
+    if (catalogue == nullptr) {
+        CopyTruncated(catalogue_error_, sizeof catalogue_error_, "vehicle catalogue not installed");
+    } else if (!catalogue->valid()) {
+        CopyTruncated(catalogue_error_, sizeof catalogue_error_, catalogue->Error());
+    } else {
+        for (int i = 0; i < catalogue->Count(); ++i) {
+            const data::CatalogueRow* row = catalogue->At(i);
+            if (row == nullptr) continue;
+            if (!garage_.RegisterVehicleModel(row->model, row->name, row->price,
+                                              CategoryFor(row->category))) {
+                CopyTruncated(catalogue_error_, sizeof catalogue_error_,
+                              "a catalogue row was rejected");
+            }
+        }
     }
 
     stocks_.Seed(20261211u);

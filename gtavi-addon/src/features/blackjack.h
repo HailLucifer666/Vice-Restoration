@@ -26,8 +26,14 @@ enum class HandStatus : int { Playing = 0, PlayerBust = 1, PlayerBlackjack = 2, 
 enum class Outcome : int { None = 0, PlayerWins = 1, DealerWins = 2, Push = 3, PlayerBlackjack = 4 };
 
 struct Hand {
-    Card cards[12]{};
+    static constexpr int kMaxCards = 12;
+    Card cards[kMaxCards]{};
     int count = 0;
+
+    // Bounded append. Every draw goes through this (or Blackjack::DrawInto) so a
+    // full hand can never write past cards[]. Before 2026-12-15 Hit() indexed
+    // cards[count++] unchecked.
+    bool AddCard(Card card);
 
     int Total() const;      // best total, aces flexible
     bool IsBlackjack() const;  // two cards totalling 21
@@ -63,8 +69,14 @@ public:
     int rounds() const { return rounds_; }
     const char* last_message() const { return last_message_; }
 
+    // Pure outcome rule, public so the dealer-natural versus 3-card 21 ordering
+    // can be tested directly (the normal deal path settles a dealer natural
+    // before the player can draw a third card).
+    static Outcome ResolveOutcome(const Hand& player, const Hand& dealer);
+
 private:
     void Draw(Card* out);
+    bool DrawInto(Hand& hand);
     void DealerPlay();
     void Settle();
     void SetMessage(const char* text);
@@ -81,6 +93,9 @@ private:
     int rounds_ = 0;
     HandStatus status_ = HandStatus::Settled;
     Outcome outcome_ = Outcome::None;
+    // A winning/push settlement whose credit failed stays pending: the stake is
+    // still held, the hand cannot be hit/doubled, and Stand retries the credit.
+    bool settlement_pending_ = false;
     char last_message_[160] = {};
 };
 

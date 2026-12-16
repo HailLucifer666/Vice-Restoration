@@ -28,6 +28,11 @@ std::uint64_t ModelKey(const char* name);
 // Returns false for an empty token or a malformed key.
 bool ParseModelId(const char* token, std::uint64_t* out);
 
+// The key a delivered car must come back as. A stored name resolves through the
+// table, whose explicit third-column key need not equal MurmurHash3(name); a
+// stored 0x… token parses directly; with no table the name hashes.
+bool ResolveExpectedKey(const ports::IModelCatalog* catalog, const char* token, std::uint64_t* out);
+
 class ModelCatalog final : public ports::IModelCatalog {
 public:
     static constexpr int kMaxEntries = 512;

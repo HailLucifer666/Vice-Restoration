@@ -3,10 +3,12 @@
 #include <cstdio>
 #include <new>
 
+#include "data/leonida_data.h"
+
 namespace gta6::addon {
 
 const char* const Instance::kId = "com.classicgta.gtavi-restoration";
-const char* const Instance::kName = "Restoration";
+const char* const Instance::kName = "Vice Restoration";
 const char* const Instance::kVersion = "0.1.0";
 
 Instance::~Instance() { TearDown(); }
@@ -27,19 +29,61 @@ int32_t Instance::Info(KeroseneAddonInfoV1* out) const {
 }
 
 int32_t Instance::Init(const KeroseneApiV1* api, const ports::Services& services) {
-    api_ = kerosene::Api(api);
-    if (!api_.usable()) {
+    const kerosene::Api next(api);
+    if (!next.usable()) {
         // Nothing can be reported through Kerosene here: the table is unusable.
         // Kerosene itself logs "kerosene_addon_init returned N".
         return KEROSENE_UNSUPPORTED_ABI;
     }
 
+    // TearDown must use the OLD api_ to unsubscribe any subscriptions from a
+    // previous init, so assign the new table only after it returns.
     TearDown();
+    api_ = next;
 
     restoration_ = new (restoration_storage_) features::Restoration(services);
 
+    // Restore once, before the page reads anything. Without this the garage
+    // starts empty on every launch no matter what is on disk - the defect that
+    // made a bought garage and car vanish on the second launch. With an
+    // unusable property table the ledger is neither loaded nor written: there
+    // is nothing that could act on it, and loading would quarantine every row.
+    const bool data_ready = services.leonida != nullptr && services.leonida->valid();
+    const features::LoadOutcome load =
+        data_ready ? restoration_->Restore() : features::LoadOutcome::Unavailable;
+
     page_ = kerosene::PageContext{};
     page_.restoration = restoration_;
+    deliveries_.Attach(restoration_, &api_);
+    page_.delivery = &deliveries_;
+
+    {
+        const features::GarageLedger& garage = restoration_->garage();
+        int owned = 0;
+        for (int i = 0; i < garage.GarageCount(); ++i) {
+            const features::GarageDef* def = garage.GarageAt(i);
+            if (def != nullptr && def->owned) ++owned;
+        }
+        char line[KEROSENE_MAX_DESCRIPTION];
+        if (!data_ready) {
+            std::snprintf(line, sizeof line,
+                          "restoration: garage unavailable: %s; ledger not loaded",
+                          services.leonida != nullptr ? services.leonida->Error()
+                                                      : "property data not installed");
+            api_.Log(KEROSENE_LOG_ERROR, line);
+        } else {
+            const char* detail =
+                garage.LastLoadDetail()[0] != '\0' ? garage.LastLoadDetail() : "ok";
+            std::snprintf(line, sizeof line,
+                          "restoration: garage ledger %s (%s); owned %d, stored %d, rejected %d",
+                          features::LoadOutcomeName(load), detail, owned,
+                          garage.StoredCount(features::Owner::Unknown, true),
+                          garage.QuarantinedCount());
+            api_.Log(load == features::LoadOutcome::Blocked ? KEROSENE_LOG_ERROR
+                                                            : KEROSENE_LOG_INFO,
+                     line);
+        }
+    }
 
     handles_ = kerosene::BuildRestorationPage(api_, &page_);
     if (!handles_.ok()) {
@@ -94,9 +138,25 @@ int Instance::subscription_count() const {
 
 void Instance::TearDown() {
     tick_registered_ = false;
+
+    // Kerosene keeps delivering events to handles left alive, so a re-init or
+    // shutdown must unsubscribe through the table that issued them.
+    if (api_.usable() && api_.has_events()) {
+        if (sub_spawned_ > 0) api_.Unsubscribe(sub_spawned_);
+        if (sub_teleported_ > 0) api_.Unsubscribe(sub_teleported_);
+        if (sub_effects_off_ > 0) api_.Unsubscribe(sub_effects_off_);
+    }
     sub_spawned_ = 0;
     sub_teleported_ = 0;
     sub_effects_off_ = 0;
+
+    // Cancel queued delivery work before the Restoration it was prepared against
+    // disappears; the worker holds only its own task copy from here on.
+    deliveries_.Detach();
+    if (restoration_ != nullptr && restoration_->services().vehicle != nullptr) {
+        // Global handle slots belong to this session; a re-init starts empty.
+        restoration_->services().vehicle->ResetHandles();
+    }
     handles_ = {};
     page_ = {};
 
@@ -104,13 +164,15 @@ void Instance::TearDown() {
         restoration_->~Restoration();
         restoration_ = nullptr;
     }
+    api_ = kerosene::Api(nullptr);
 }
 
 // ---- Kerosene callbacks (UI fiber: return immediately) ---------------------
 
 void Instance::OnTick(void* user, double dt_seconds) {
     if (auto* self = static_cast<Instance*>(user); self != nullptr && self->restoration_ != nullptr) {
-        self->restoration_->Tick(dt_seconds);
+        self->deliveries_.Poll();
+        if (self->restoration_ != nullptr) self->restoration_->Tick(dt_seconds);
     }
 }
 

@@ -95,6 +95,11 @@ public:
         if (!has_events()) return KEROSENE_ERROR;
         return raw_->subscribe(ctx(), event_type, fn, user);
     }
+    int32_t Unsubscribe(std::int32_t handle) const {
+        if (handle <= 0) return KEROSENE_OK;
+        if (!has_events()) return KEROSENE_ERROR;
+        return raw_->unsubscribe(ctx(), handle);
+    }
     std::uint32_t State() const {
         if (!usable() || !KEROSENE_API_HAS(raw_, get_state)) return 0;
         return raw_->get_state(ctx());

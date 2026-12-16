@@ -134,7 +134,17 @@ StockResult Stocks::Sell(const char* symbol, int quantity) {
 
     const int proceeds = tickers_[i].price * quantity;
     ports::IEconomyService* economy = services_.economy;
-    if (economy != nullptr) economy->Credit(proceeds, "StockSell");
+    if (economy == nullptr) {
+        r.status = StockStatus::PersistenceFailed;
+        CopyTruncated(r.message, sizeof r.message, "No wallet available; the sale was not completed.");
+        return r;
+    }
+    if (economy->Credit(proceeds, "StockSell") != ports::CreditResult::Credited) {
+        r.status = StockStatus::PersistenceFailed;
+        CopyTruncated(r.message, sizeof r.message,
+                      "Wallet could not be saved; the sale was not completed.");
+        return r;
+    }
 
     tickers_[i].holdings -= quantity;
     realised_ += proceeds;
