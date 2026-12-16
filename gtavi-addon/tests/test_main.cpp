@@ -321,6 +321,7 @@ TEST(Info_FillsRequiredFields) {
     CHECK_EQ(info.abi_major, static_cast<uint32_t>(KEROSENE_ADDON_ABI_MAJOR));
     CHECK_STR(info.name, "Vice Restoration");
     CHECK_STR(info.id, gta6::addon::Instance::kId);
+    CHECK_STR(info.version, "1.0.0");
 }
 
 TEST(Info_RejectsNullOut) {
@@ -469,6 +470,7 @@ TEST(Docs_HaveNoHostBrand) {
         }
     };
     add_file(repo / "README.md");
+    add_file(repo / "CHANGELOG.md");
     add_md_dir(repo / "docs");
     add_file(repo / "gtavi-addon" / "README.md");
     add_md_dir(repo / "gtavi-addon" / "docs");

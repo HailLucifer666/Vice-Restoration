@@ -9,7 +9,7 @@ namespace gta6::addon {
 
 const char* const Instance::kId = "com.classicgta.gtavi-restoration";
 const char* const Instance::kName = "Vice Restoration";
-const char* const Instance::kVersion = "0.1.0";
+const char* const Instance::kVersion = "1.0.0";
 
 Instance::~Instance() { TearDown(); }
 

@@ -663,6 +663,12 @@ probe "the Buy Vehicle fallback description names the host brand" \
       ': "Kerosene'"'"'s vehicles.txt was not found, so delivery is unavailable. "' \
       "Init_BuyVehicleSaysDeliveryIsUnavailable"
 
+probe "the addon reports the old pre-release version" \
+      src/addon_core.cpp \
+      'const char* const Instance::kVersion = "1.0.0";' \
+      'const char* const Instance::kVersion = "0.1.0";' \
+      "Info_FillsRequiredFields"
+
 # A probe restores the file and touches it, but Ninja may still hold an object
 # built from the mutation if the timestamps are close. The only safe end is a
 # forced rebuild from the restored sources, then the suite. This line is what

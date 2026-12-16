@@ -18,6 +18,7 @@ reason rather than half-working, and both are recorded in the contract.
 
 | What | State |
 |---|---|
+| Addon version | 1.0.0 |
 | Builds to `GTAVI-Restoration.asi` | yes |
 | Headless test suite | 198 tests, 2477 checks |
 | Mutation probes proving the suite can fail | 89 scripted probes, all caught; the remaining one-off probes are listed in the test comments |
